@@ -22,6 +22,16 @@ TAG_TRAIN = 17
 TAG_MOTORCYCLE = 18
 TAG_BICYCLE = 19
 
+# 全部语义标签的名字（取自 carla.CityObjectLabel，单元测试会与 CARLA 的枚举核对）。
+# 写成普通字典是为了让不依赖 carla 包的代码（比较、统计）也能把编号翻译成名字。
+TAG_NAMES = {
+    0: "Unlabeled", 1: "Roads", 2: "Sidewalks", 3: "Buildings", 4: "Walls", 5: "Fences", 6: "Poles",
+    7: "TrafficLight", 8: "TrafficSigns", 9: "Vegetation", 10: "Terrain", 11: "Sky", 12: "Pedestrians",
+    13: "Rider", 14: "Car", 15: "Truck", 16: "Bus", 17: "Train", 18: "Motorcycle", 19: "Bicycle",
+    20: "Static", 21: "Dynamic", 22: "Other", 23: "Water", 24: "RoadLines", 25: "Ground", 26: "Bridge",
+    27: "RailTrack", 28: "GuardRail",
+}
+
 # 属于"交通参与者"的全部标签：统计可见像素和检查标注完整性时用
 DYNAMIC_TAGS = (TAG_PEDESTRIAN, TAG_RIDER, TAG_CAR, TAG_TRUCK, TAG_BUS, TAG_TRAIN,
                 TAG_MOTORCYCLE, TAG_BICYCLE)

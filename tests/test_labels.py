@@ -161,3 +161,10 @@ def test_label_completeness_finds_unlabeled_pixels():
     tag[0:10, 40:43] = 14; ids[0:10, 40:43] = 4242  # 地图里的静态停放车辆：30 px，没有对应的 actor
     labels = build_labels([make_actor(7, 20.0, 0.0)], EGO, CAM, K, W, H, tag_img=tag, id_img=ids)
     assert label_completeness(labels, tag, ids, ego_id=1) == dict(labeled=100, ego=50, unlabeled=30)
+
+    # 再加一辆"存在但超出标注距离"的车（actor 8）：它的像素没有标注，但原因不同，要分开统计
+    tag[0:10, 60:62] = 14; ids[0:10, 60:62] = 8     # 20 px
+    result = label_completeness(labels, tag, ids, ego_id=1, known_actor_ids=[7, 8])
+    assert result["unlabeled"] == 50
+    assert result["unlabeled_out_of_range"] == 20   # actor 8：过滤设置导致，不是错误
+    assert result["unlabeled_non_actor"] == 30      # 编号 4242：真正的漏标

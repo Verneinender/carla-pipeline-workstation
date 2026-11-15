@@ -249,21 +249,38 @@ def build_labels(
     return labels
 
 
-def label_completeness(labels: List[Dict], tag_img: np.ndarray, id_img: np.ndarray, ego_id: int) -> Dict[str, int]:
+def label_completeness(
+    labels: List[Dict],
+    tag_img: np.ndarray,
+    id_img: np.ndarray,
+    ego_id: int,
+    known_actor_ids: Optional[Iterable[int]] = None,
+) -> Dict[str, int]:
     """检查标注是否完整：图像里所有"交通参与者"像素，是不是都能对应到某个有标注的目标。
 
     返回像素计数：
         labeled    属于有标注目标的像素
         ego        属于自车的像素（相机能看到自己的车头时）
-        unlabeled  语义上是车或人，却不属于任何有标注目标的像素 —— 这就是漏标
+        unlabeled  语义上是车或人，却不属于任何有标注目标的像素
+
+    如果传入 known_actor_ids（场景里全部车辆和行人的 id），还会把 unlabeled 再拆成两类：
+        unlabeled_out_of_range  属于某个已知 actor，只是它超出了标注距离上限 —— 这是过滤设置，不是错误
+        unlabeled_non_actor     不属于任何已知 actor —— 这才是真正的漏标（例如地图自带的停放车辆）
     """
     dynamic = np.isin(tag_img, DYNAMIC_TAGS)
     ids = id_img[dynamic]
     labeled_ids = np.array([d["id"] & 0xFFFF for d in labels], dtype=np.int32)
     is_labeled = np.isin(ids, labeled_ids)
     is_ego = ids == (ego_id & 0xFFFF)
-    return dict(
+    unlabeled = ~is_labeled & ~is_ego
+    result = dict(
         labeled=int(is_labeled.sum()),
         ego=int((is_ego & ~is_labeled).sum()),
-        unlabeled=int((~is_labeled & ~is_ego).sum()),
+        unlabeled=int(unlabeled.sum()),
     )
+    if known_actor_ids is not None:
+        known = np.array([i & 0xFFFF for i in known_actor_ids], dtype=np.int32)
+        out_of_range = unlabeled & np.isin(ids, known)
+        result["unlabeled_out_of_range"] = int(out_of_range.sum())
+        result["unlabeled_non_actor"] = int((unlabeled & ~out_of_range).sum())
+    return result

@@ -1,0 +1,16 @@
+# 夜间加雾：同一段交通里最难的感知条件。演示"预设 + 覆盖项"的写法。
+name: foggy_night
+seed: 0
+map: Town10HD_Opt
+fps: 20
+duration_s: 10.0
+warmup_s: 2.0
+traffic: {vehicles: 40, walkers: 40}
+camera: {width: 1280, height: 720, fov_deg: 90.0, mount: {x: 1.5, z: 2.2}}
+lidar: {enabled: true, range_m: 80.0}
+
+weather:
+  preset: ClearNight       # 太阳高度角 -90°
+  overrides:
+    fog_density: 40.0      # 0–100
+    fog_distance: 10.0     # 雾从 10 米外开始

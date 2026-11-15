@@ -1,0 +1,26 @@
+# 基准配置：晴天正午，10 秒，720p。
+# 没写出来的字段使用 capture/config.py 里的默认值；这里把常改的几项列出来。
+name: clear_noon
+seed: 0                    # 决定交通的全部随机性。换一个数就是另一段交通
+map: Town10HD_Opt
+fps: 20                    # 固定步长 = 1/20 = 0.05 秒
+duration_s: 10.0           # 保存 200 帧
+warmup_s: 2.0              # 采集前空跑 2 秒，不保存
+max_label_distance_m: 80.0
+
+traffic:
+  vehicles: 40
+  walkers: 40
+
+camera:
+  width: 1280
+  height: 720
+  fov_deg: 90.0
+  mount: {x: 1.5, z: 2.2}  # 相对自车：前 1.5 m，高 2.2 m
+
+lidar:
+  enabled: true
+  range_m: 80.0
+
+weather:
+  preset: ClearNoon

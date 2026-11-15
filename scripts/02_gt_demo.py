@@ -30,14 +30,11 @@ from capture import geometry as geo
 from capture.classes import CATEGORIES, DYNAMIC_TAGS
 from capture.decode import decode_instance
 from capture.labels import apply_motion_velocity, build_labels, collect_actor_states, label_completeness
+from capture.visualize import draw_labels
 
 WIDTH, HEIGHT, FOV = 960, 540, 90.0
 CAMERA_MOUNT = carla.Transform(carla.Location(x=1.5, z=2.2))   # 相对自车：前 1.5 m、高 2.2 m
 LIDAR_MOUNT = carla.Transform(carla.Location(x=0.0, z=2.0))
-COLORS = {  # BGR
-    "car": (0, 200, 0), "truck": (0, 140, 255), "bus": (0, 80, 255),
-    "motorcycle": (255, 0, 255), "bicycle": (255, 200, 0), "pedestrian": (0, 0, 255),
-}
 # 地图里以"布景"形式存在的停放车辆所用的语义标签
 STATIC_VEHICLE_LABELS = ("Car", "Truck", "Bus", "Motorcycle", "Bicycle")
 LIDAR_DTYPE = np.dtype([("x", "f4"), ("y", "f4"), ("z", "f4"), ("cos", "f4"), ("idx", "u4"), ("tag", "u4")])
@@ -117,29 +114,6 @@ def hide_static_vehicles(world) -> set:
     if ids:
         world.enable_environment_objects(ids, False)
     return ids
-
-
-def draw_overlay(bgr: np.ndarray, labels, camera_world: np.ndarray, ego_world: np.ndarray, k: np.ndarray) -> np.ndarray:
-    """画 3D 线框和可见 2D 框。线框由保存下来的 box3d 重新计算，顺便检验了保存的数据自洽。"""
-    img = bgr.copy()
-    for d in labels:
-        if d["bbox_clipped"] is None or not d["visible_px"]:
-            continue
-        color = COLORS[d["category"]]
-        box = d["box3d"]
-        # 右手自车系 → CARLA 自车系（y、yaw 取反回去）→ 世界 → 相机
-        cx, cy, cz = box["center"]
-        box_to_ego = geo.transform_matrix((cx, -cy, cz), (0.0, 0.0, -np.degrees(box["yaw"])))
-        corners_world = geo.apply_transform(ego_world @ box_to_ego, geo.box_corners(np.array(box["size"]) / 2.0))
-        corners_cv = geo.world_to_camera_cv(corners_world, camera_world)
-        for p, q in geo.box_edges_image(corners_cv, k):
-            cv2.line(img, (int(round(p[0])), int(round(p[1]))), (int(round(q[0])), int(round(q[1]))), color, 1, cv2.LINE_AA)
-        if d["bbox_visible"] is not None:
-            x1, y1, x2, y2 = (int(v) for v in d["bbox_visible"])
-            cv2.rectangle(img, (x1, y1), (x2, y2), (255, 255, 255), 1)
-            cv2.putText(img, f'{d["category"]} {d["distance"]:.0f}m', (x1, max(10, y1 - 3)),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.4, color, 1, cv2.LINE_AA)
-    return img
 
 
 def main() -> None:
@@ -264,7 +238,7 @@ def main() -> None:
 
             labels_file.write(json.dumps(dict(frame=i, sim_frame=frame, sim_time=snapshot.timestamp.elapsed_seconds,
                                               labels=labels)) + "\n")
-            overlay = draw_overlay(bgr, labels, camera_world, ego_world, k)
+            overlay = draw_labels(bgr, labels, camera_world, ego_world, k)
             cv2.putText(overlay, f"frame {i:04d}  labels in view: {sum(1 for d in labels if d['visible_px'])}",
                         (10, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
             writer.write(overlay)

@@ -1,0 +1,13 @@
+# 与 clear_noon.yaml 只差天气。种子相同，所以交通、轨迹、3D 真值都完全相同，只有外观不同。
+name: hard_rain_noon
+seed: 0
+map: Town10HD_Opt
+fps: 20
+duration_s: 10.0
+warmup_s: 2.0
+traffic: {vehicles: 40, walkers: 40}
+camera: {width: 1280, height: 720, fov_deg: 90.0, mount: {x: 1.5, z: 2.2}}
+lidar: {enabled: true, range_m: 80.0}
+
+weather:
+  preset: HardRainNoon     # 大雨：降雨 100，路面积水 90，云量 100

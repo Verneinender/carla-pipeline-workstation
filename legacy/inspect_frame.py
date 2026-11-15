@@ -2,8 +2,8 @@
 """把一帧采集结果画出来：左边是 RGB + 2D 真值框，右边是点云鸟瞰图 + 3D 真值框。
 
 用法：
-    python scripts/01_inspect_frame.py data/run01 200          # 画第 200 帧
-    python scripts/01_inspect_frame.py data/run01 --stats      # 只打印整段数据的统计
+    python legacy/inspect_frame.py data/run01 200          # 画第 200 帧
+    python legacy/inspect_frame.py data/run01 --stats      # 只打印整段数据的统计
 
 "看一眼数据"是检查标签质量最便宜的办法：数字对不对很难凭空判断，
 但框画歪了、漏了、套错了目标，一眼就能看出来。

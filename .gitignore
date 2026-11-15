@@ -5,16 +5,16 @@
 *.engine
 
 # 采集与检测的输出数据（目录本身用 .gitkeep 保留）
-client/app/dataset_root/**
-2d/detect_root/**
-2d/eval_root/**
-3d/detect_root/**
-3d/eval_root/**
+legacy/client/app/dataset_root/**
+legacy/2d/detect_root/**
+legacy/2d/eval_root/**
+legacy/3d/detect_root/**
+legacy/3d/eval_root/**
 data/
 outputs/
 !**/.gitkeep
 # 上面的 ** 会把子目录也忽略掉，这里把目录重新放行，.gitkeep 才能被看到
-!client/app/dataset_root/*/
+!legacy/client/app/dataset_root/*/
 
 # Python
 __pycache__/

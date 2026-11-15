@@ -1,228 +1,128 @@
-需要做的变化：仓库所有者和贡献者均有且仅有我本人，把yue相关的署名全部去掉
+# CARLA Synthetic Data Pipeline with Verified Ground Truth
 
-# Loop-Simulation: 实时 2D/3D 检测与评估系统  
-[English Version](#english-version) | [中文版](#中文部分)
+A CARLA-based pipeline for generating labelled driving data, built around one requirement: **every label must be checkable against the rendered image.**
 
----
+The project started as a real-time 2D/3D perception demo (CARLA + ROS 2 + YOLO + OpenPCDet). It is being reworked into a data pipeline whose output can serve as structured input and reference labels for generative world models, so that the question "do the labels still hold after generation?" can be answered with numbers.
 
-## 中文部分
-
-### 🚗 项目简介
-**Loop-Simulation** 是一个集成 **CARLA + ROS2 + OpenPCDet + YOLO** 的自动驾驶仿真与检测评估系统。  
-该系统支持：
-- 实时 LiDAR（点云）3D 检测；
-- 实时摄像头 2D 检测；
-- 离线数据集检测与评估；
-- 通过 RTSP 推流和 ROS2 话题进行可视化。
-
-项目目标是提供一个端到端的仿真检测框架，用于研究自动驾驶感知算法。
+> **Status: work in progress.** Exact ground truth is implemented and validated. Reproducible capture, scenario generation and the generative part are not done yet. See [Roadmap](#roadmap).
 
 ---
 
-### 🧩 系统模块结构
+## What works today
+
+### Ground truth from simulator state
+
+Labels are computed from actor poses and bounding boxes, not fitted to sensor data. Sensor data is used only for what the simulator state cannot tell: how much of an object is actually visible.
+
+| Label | Source |
+|---|---|
+| 3D box (right-handed ego frame) | actor pose and bounding-box extent |
+| Amodal 2D box | projection of the 8 box corners, with near-plane clipping |
+| Visible 2D box, visible pixel count | instance segmentation pixels that belong to the actor |
+| Truncation | share of the amodal box outside the image |
+| LiDAR point count | semantic LiDAR returns that hit the actor |
+| Speed | displacement between consecutive frames |
+
+Six categories, aligned with COCO: car, truck, bus, motorcycle, bicycle, pedestrian.
+
+### Validation
+
+Measured over 400 frames in Town10HD_Opt with 60 vehicles and 60 pedestrians (`scripts/02_gt_demo.py`, seed 0):
+
+| Check | Result |
+|---|---|
+| Visible pixels of each object that lie inside its projected 3D box | 100% for all six categories |
+| Vehicle or pedestrian pixels that belong to no actor | 0 |
+| Vehicle or pedestrian pixels without a label | 0.6%, all from actors beyond the 80 m range limit |
+| Median pedestrian speed | 1.43 m/s |
+
+### Findings about CARLA 0.9.16
+
+Each of these was established by experiment, and each one affects label quality:
+
+- **Semantic tags.** 18 is motorcycle and 19 is bicycle.
+- **Depth encoding.** Planar depth (distance to the image plane, not to the optical centre), with R as the least significant byte.
+- **Instance encoding.** The object id is `G + B·256` and equals the actor id (low 16 bits).
+- **Static parked vehicles.** The map contains vehicles that are rendered but are not actors, so they have no queryable pose. They are hidden during capture; otherwise they appear in the image without a label.
+- **Pedestrian bounding boxes.** CARLA's walker box is a fixed collision capsule about 0.38 m wide. With that box, limbs extended beyond it for 44% of visible pedestrians. Boxes are now computed from the skeleton in every frame.
+- **Pedestrian velocity.** AI-controlled walkers report zero velocity while moving.
+
+### Known limitations
+
+- Visibility is a pixel count, not an occlusion ratio. A true ratio needs the unoccluded silhouette of each object.
+- The amodal box of thin objects is loose: for pedestrians the visible box is about 62% as wide as the amodal one. Use the visible box as the 2D detection reference.
+- Two-wheeler boxes include the rider, whereas COCO labels the rider as a separate person.
+- The legacy client in `client/` still writes the old labels. It will be replaced by the new capture loop.
+
+---
+
+## Repository layout
 
 ```
-loop-simulation/
-├── 3d/                        # 3D检测模块（OpenPCDet + ROS2）
-│   ├── launch/pcdet3d.launch.py
-│   ├── config/pcdet3d.params.yaml
-│   ├── src/pcdet3d_ros2/pcdet3d_node.py
-│   └── models/pointpillar_7728.pth
-│
-├── 2d/                        # 2D检测与评估模块
-│   ├── yolo_rtsp.py           # 实时 YOLO 检测 + RTSP 推流
-│   ├── eval_2d.py             # 评估脚本（mAP/mAR）
-│   └── dataset_root/          # 数据集结构
-│
-├── scenario/                  # 场景运行相关（CARLA Scenario Runner）
-└── README_DUAL.md
+capture/      ground truth: geometry, pixel decoding, categories, labels
+tests/        29 unit tests, no simulator required
+scripts/      00_hello_carla.py      connection smoke test
+              01_inspect_frame.py    render one saved frame of the legacy format
+              02_gt_demo.py          traffic with exact labels, overlay video, statistics
+client/       legacy CARLA client (ROS 2 publishing, RTSP streaming)   -> client/README.md
+2d/           legacy YOLO inference and COCO-style evaluation           -> 2d/README.md
+3d/           legacy OpenPCDet ROS 2 node and 3D evaluation             -> 3d/README.md
 ```
+
+The legacy READMEs are in Chinese.
 
 ---
 
-### ⚙️ 环境依赖
+## Setup
 
-| 组件 | 版本 |
-|------|------|
-| Python | 3.10 |
-| ROS2 | Humble |
-| CUDA | 11.8 |
-| TensorRT | 8.5.3 |
-| PyTorch | 2.0.1 |
-| OpenPCDet | 0.6.0 |
-| Ultralytics YOLO | ≥ 8.1 |
+Tested on Ubuntu 24.04 with an NVIDIA RTX 3090 Ti.
 
-安装依赖：
 ```bash
-conda create -n openpcdet python=3.10
-conda activate openpcdet
-pip install -r requirements.txt
+conda env create -f environment.yml
+conda activate carla
+pip install -e . --no-deps
 ```
 
----
+Download [CARLA 0.9.16](https://github.com/carla-simulator/carla/releases/tag/0.9.16) and start the server:
 
-### 🚀 使用说明
-
-#### 🟢 运行实时 3D 检测（流模式）
 ```bash
-ros2 launch pcdet3d_ros2 pcdet3d.launch.py mode:=stream
+./CarlaUE4.sh -quality-level=Epic          # add -RenderOffScreen to run without a window
 ```
 
-#### 🔵 离线检测模式
+The client library version must match the server version exactly.
+
+## Usage
+
 ```bash
-ros2 launch pcdet3d_ros2 pcdet3d.launch.py mode:=save   npz_root:=/path/to/npz_root   save_dir:=/path/to/save_dir
+pytest -q                                              # unit tests
+python scripts/00_hello_carla.py                       # check the connection
+python scripts/02_gt_demo.py --frames 300 --out data/gt_demo
 ```
 
-#### 🟡 启动 2D YOLO 检测与推流
-```bash
-python3 yolo_rtsp.py --mode stream   --input rtsp://127.0.0.1:8554/rgb   --model yolo_nas_s.pt --device auto --imgsz 960
-```
-
-#### 🟠 运行 2D 检测结果评估
-```bash
-python3 eval_2d.py   --gt-root /path/to/ground_truth   --det-root /path/to/detection_results   --out-dir ./eval_results
-```
+`02_gt_demo.py` writes `overlay.mp4` (3D wireframes and visible 2D boxes), `labels.jsonl` (one line per frame) and `summary.json` (the statistics above). Pass `--keep-static-vehicles` to see how unlabelled pixels appear when the map's parked vehicles are left in.
 
 ---
 
-### 💡 特性亮点
-✅ 实时 ROS2 点云检测  
-✅ 支持流式与离线两种模式  
-✅ 支持 YOLOv8 / YOLO-NAS 实时推流  
-✅ 输出支持 COCO 格式评估  
-✅ 可视化支持 RViz2 与 RTSP  
-✅ 高效 GPU 推理 + AMP 优化  
+## Roadmap
+
+- [x] Conda environment, CARLA 0.9.16
+- [x] Legacy pipeline running in the new environment
+- [x] Exact ground truth with pedestrians, validated against instance segmentation
+- [ ] Reproducible multi-modal capture: strict sensor synchronisation, depth and segmentation output, poses, calibration, weather, seeds
+- [ ] Programmatic OpenSCENARIO generation with parameter sweeps, executed in CARLA
+- [ ] Control videos (depth, segmentation, edges) for conditional video generation
+- [ ] Zero-shot generation with a world foundation model
+- [ ] Label-consistency evaluation: detection AP against simulator labels, object survival by distance, hallucination rate
 
 ---
 
-### 🧭 参数优先级说明
-参数加载优先级如下：
-```
-命令行参数 > launch.py 文件中的声明 > params.yaml 文件中的默认值
-```
-建议仅在 `.yaml` 文件中保留默认参数，将动态修改放在 `.launch.py` 中。
+## Authors
 
----
+- **Yifan Wang** — maintainer; `capture/`, tests, scripts and the ongoing rework
+- **Yue Chen** — original perception pipeline (`client/`, `2d/`, `3d/`)
 
-### 📊 输出
-- **3D检测**：RViz2 中显示三维框（Car/Pedestrian/Cyclist）；
-- **2D检测**：RTSP 流中实时显示检测结果；
-- **评估输出**：生成 JSON/CSV 文件，包含 AP/mAP/mAR 指标。
+TU Braunschweig, Institute of Automotive Engineering (IfF).
 
----
+## License
 
-### 👨‍💻 作者信息
-**Yue Chen**  
-研究生 @ TU Braunschweig  
-自动驾驶与仿真系统研究  
-📧 q.yue@tu-braunschweig.de  
-
----
-
-### 🪪 许可证
-MIT License © 2025 Yue Chen
-
----
-
-# English Version
-
-## 🚗 Overview
-**Loop-Simulation** is an integrated framework combining **CARLA + ROS2 + OpenPCDet + YOLO** for autonomous driving perception.  
-It supports:
-- Real-time LiDAR 3D detection  
-- Real-time camera 2D detection  
-- Offline dataset processing and evaluation  
-- RTSP and ROS2-based visualization  
-
----
-
-## 🧩 Structure
-```
-loop-simulation/
-├── 3d/                        # 3D detection (OpenPCDet + ROS2)
-├── 2d/                        # 2D YOLO detection + evaluation
-├── scenario/                  # Scenario Runner integration
-└── README_DUAL.md
-```
-
----
-
-## ⚙️ Dependencies
-| Component | Version |
-|------------|----------|
-| Python | 3.10 |
-| ROS2 | Humble |
-| CUDA | 11.8 |
-| TensorRT | 8.5.3 |
-| PyTorch | 2.0.1 |
-| OpenPCDet | 0.6.0 |
-| YOLO | ≥ 8.1 |
-
-Install:
-```bash
-conda create -n openpcdet python=3.10
-conda activate openpcdet
-pip install -r requirements.txt
-```
-
----
-
-## 🚀 Usage
-
-#### 🟢 Real-time 3D Detection
-```bash
-ros2 launch pcdet3d_ros2 pcdet3d.launch.py mode:=stream
-```
-
-#### 🔵 Offline Detection
-```bash
-ros2 launch pcdet3d_ros2 pcdet3d.launch.py mode:=save   npz_root:=/path/to/npz_root   save_dir:=/path/to/save_dir
-```
-
-#### 🟡 YOLO RTSP Stream
-```bash
-python3 yolo_rtsp.py --mode stream   --input rtsp://127.0.0.1:8554/rgb   --model yolo_nas_s.pt --device auto --imgsz 960
-```
-
-#### 🟠 2D Evaluation
-```bash
-python3 eval_2d.py   --gt-root /path/to/ground_truth   --det-root /path/to/detection_results   --out-dir ./eval_results
-```
-
----
-
-## 💡 Highlights
-✅ Real-time ROS2 LiDAR detection  
-✅ Dual-mode (stream/offline) operation  
-✅ YOLOv8 / YOLO-NAS RTSP streaming  
-✅ COCO-format result evaluation  
-✅ RViz2 + RTSP visualization  
-✅ AMP-accelerated GPU inference  
-
----
-
-## 🧭 Parameter Priority
-```
-Command line args > launch.py > params.yaml
-```
-Keep defaults in YAML; modify runtime parameters in `launch.py`.
-
----
-
-## 📊 Outputs
-- **3D Detection:** 3D bounding boxes visualized in RViz2  
-- **2D Detection:** Real-time RTSP output  
-- **Evaluation:** JSON/CSV reports with AP/mAP/mAR  
-
----
-
-## 👨‍💻 Author
-**Yue Chen**  
-M.Sc. Candidate @ TU Braunschweig  
-Autonomous Driving & Simulation Systems  
-📧 q.yue@tu-braunschweig.de  
-
----
-
-## 🪪 License
-MIT License © 2025 Yue Chen
+MIT. The original pipeline is © 2025 Yue Chen; later additions are © 2026 Yifan Wang.

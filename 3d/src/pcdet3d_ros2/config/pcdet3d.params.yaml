@@ -1,0 +1,37 @@
+pcdet3d:
+  ros__parameters:
+
+    # ============= I/O =============
+    input_topic: "/carla/points"     # 或 "/kitti/velo"
+    output_topic: "/cloud_detections"
+
+    # ============= 模型路径（以 cfg_repo_root 为根）=============
+    cfg:  "cfgs/kitti_models/pointpillar.yaml"
+    ckpt: "models/pointpillar_7728.pth"
+
+    # 若留空，节点将自动尝试使用包内 <share>/config
+    cfg_repo_root: "/home/yueqiuchen/carla/CARLA_0.9.15/carla_2d/3d/src/pcdet3d_ros2/config"
+
+    # ============= 阈值/性能 =============
+    score_thresh: 0.40
+    use_gpu: true
+    use_amp: false            # 若你的算子都支持 FP16，可改 true（FPS↑）
+    throttle_hz: 10.0         # 0 表示不节流
+    max_points: 60000         # 0 表示不截断
+    viz_topk: 50
+    marker_lifetime: 0.20     # markers 的 lifetime；0 表示持久至显式删除
+
+    # ============= ROI（0 表示不裁剪）=============
+    roi_front: 70.0
+    roi_back:  10.0
+    roi_left:  20.0
+    roi_right: 20.0
+
+    # ============= 离线模式（save）=============
+    npz_root: "/home/yueqiuchen/carla/CARLA_0.9.15/carla_2d/new/1011/app/dataset_root"              # 例：/path/to/dataset_root
+    save_dir: "/home/yueqiuchen/carla/CARLA_0.9.15/carla_2d/3d/detect_root/111"              # 例：/path/to/detect_root
+    save_every: 1
+
+    # ============= 类别名（通常由 cfg 覆盖）=============
+    class_names: ["Car", "Pedestrian", "Cyclist"]
+

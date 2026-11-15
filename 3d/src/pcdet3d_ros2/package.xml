@@ -1,0 +1,43 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>pcdet3d_ros2</name>
+  <version>0.1.0</version>
+
+  <description>
+    ROS2 3D detection node using OpenPCDet; subscribes to /carla/points (or similar PointCloud2 topics)
+    and publishes Detection3DArray and MarkerArray for RViz visualization. Supports stream and save modes.
+  </description>
+
+  <!-- 请把维护者信息改成你自己的 -->
+  <maintainer email="you@example.com">Your Name</maintainer>
+  <author email="you@example.com">Your Name</author>
+
+  <license>MIT</license>
+
+  <!-- 构建工具（Python 包） -->
+  <buildtool_depend>ament_python</buildtool_depend>
+
+  <!-- 运行依赖（节点使用的消息与 rclpy） -->
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>vision_msgs</exec_depend>
+  <exec_depend>geometry_msgs</exec_depend>
+  <exec_depend>visualization_msgs</exec_depend>
+
+  <!-- 其他有用的依赖（根据你的环境需要可保留/删除） -->
+  <exec_depend>python3-numpy</exec_depend>
+  <!-- OpenPCDet/torch 通常不在 ROS 依赖中声明，由 Python/conda/pip 管理 -->
+  <!-- <exec_depend>python3-torch</exec_depend> -->
+
+  <!-- 测试依赖（可选） -->
+  <!--
+  <test_depend>ament_lint_auto</test_depend>
+  <test_depend>ament_lint_common</test_depend>
+  -->
+
+  <export>
+    <!-- 使用 ament_python 构建 -->
+    <build_type>ament_python</build_type>
+  </export>
+</package>
+

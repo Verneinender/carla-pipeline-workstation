@@ -1,0 +1,18 @@
+# conda 环境定义。创建：conda env create -f environment.yml
+#                 更新：conda env update -f environment.yml --prune
+#
+# 这个文件会随步骤增长：现在只放步骤 0–3 需要的包，
+# PyTorch、检测器、扩散模型相关的包到用到时再加。
+name: carla
+channels:
+  - conda-forge      # 社区维护的频道，包更新、无需额外的使用条款
+  - nodefaults       # 不混用 Anaconda 默认频道，避免两个来源的二进制互相不兼容
+dependencies:
+  - python=3.10      # CARLA 0.9.16 的 Python 包支持 3.10–3.12；ScenarioRunner 的依赖较旧，3.10 最稳妥
+  - pip
+  - numpy=1.26       # 固定在 1.x：CARLA 生态里不少代码还没适配 NumPy 2
+  - pyyaml
+  - pytest
+  - pip:
+      - carla==0.9.16          # 客户端库，版本必须与 CARLA 服务器完全一致
+      - opencv-python==4.11.0.86   # 固定版本：更新的版本要求 NumPy 2，pip 会悄悄把上面的 numpy=1.26 顶掉

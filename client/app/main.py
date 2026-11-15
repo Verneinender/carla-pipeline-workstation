@@ -38,8 +38,14 @@ except Exception:
     except Exception:
         _ROS_OK = False
 
-# ========== RTSP（固定 gst） ==========
-from rtsp_gst import RtspGstServer
+# ========== RTSP（可选：依赖 GStreamer 的 Python 绑定 gi） ==========
+# 采集数据并不需要推流。没装 gi 时不应该让整个程序起不来，所以这里和 ROS2 一样做成可选。
+_RTSP_OK = False
+try:
+    from rtsp_gst import RtspGstServer
+    _RTSP_OK = True
+except Exception as _e:
+    print(f"[RTSP] 不可用，已跳过推流（{type(_e).__name__}: {_e}）")
 
 # === RTSP push guard ===
 class _RtspGuard:
@@ -127,7 +133,8 @@ def build_cfg_from_args(args) -> Cfg:
         depth_far_m=args.depth_far, depth_mask_samples=args.depth_mask_samples,
         depth_min_samples=args.depth_min_samples, depth_near_only_pix=args.depth_near_only_pix,
         depth_scale_up=args.depth_scale_up,
-        rtsp_enable=True, rtsp_address=args.rtsp_address, rtsp_port=args.rtsp_port,
+        rtsp_enable=(_RTSP_OK and args.rtsp == "enable"),
+        rtsp_address=args.rtsp_address, rtsp_port=args.rtsp_port,
         path_rgb_raw="/rgb", path_rgb_vis="/rgb_vis", path_inst_vis="/inst_vis",
         rtsp_encoder=args.rtsp_encoder, rtsp_bitrate_kbps=args.rtsp_bitrate_kbps,
         autoplay=True, player="ffplay"
@@ -174,7 +181,11 @@ def main():
     ap.add_argument("--depth-min-samples", type=int, default=12)
     ap.add_argument("--depth-near-only-pix", type=float, default=50.0)
     ap.add_argument("--depth-scale-up", type=float, default=1.15)
-    # RTSP（常开，固定 gst）
+    # 运行控制
+    ap.add_argument("--max-frames", type=int, default=0, help="走完这么多帧后自动停止；0 表示一直跑到 Ctrl+C")
+    ap.add_argument("--preview-video", type=str, default="", help="把带框的预览画面写成 mp4（不依赖 RTSP）")
+    # RTSP（默认开，固定 gst；没装 gi 时自动跳过）
+    ap.add_argument("--rtsp", type=str, default="enable", choices=["enable","disable"])
     ap.add_argument("--rtsp-address", type=str, default="0.0.0.0")
     ap.add_argument("--rtsp-port", type=int, default=8554)
     ap.add_argument("--rtsp-encoder", type=str, default="x264enc", choices=["x264enc"])
@@ -323,13 +334,24 @@ def main():
     def _sigint(sig, frm): stop_flag["val"] = True
     signal.signal(signal.SIGINT, _sigint)
 
+    preview_writer = None
+    if args.preview_video:
+        os.makedirs(os.path.dirname(os.path.abspath(args.preview_video)), exist_ok=True)
+        preview_writer = cv2.VideoWriter(args.preview_video, cv2.VideoWriter_fourcc(*"mp4v"),
+                                         cfg.fps, (cfg.width, cfg.height))
+    n_ticks = 0
+
     try:
         last_yaw_deg=None
 
         while True:
             world.tick()
+            n_ticks += 1
             if stop_flag["val"]:
                 print("[Main] user interrupt.")
+                break
+            if args.max_frames > 0 and n_ticks > args.max_frames:
+                print(f"[Main] reached --max-frames={args.max_frames}.")
                 break
 
             fid = world.get_snapshot().frame
@@ -574,6 +596,9 @@ def main():
                 inst_vis = np.zeros_like(rgb_raw); cv2.putText(inst_vis,"waiting inst...",(16,36),
                                                                cv2.FONT_HERSHEY_SIMPLEX,1,(0,0,255),2)
 
+            if preview_writer is not None and rgb_m is not None:
+                preview_writer.write(np.ascontiguousarray(rgb_vis))
+
             if cfg.rtsp_enable and rtsp is not None:
                 if rtsp_guard.ok():
                     try:
@@ -587,6 +612,12 @@ def main():
                         rtsp_guard.on_fail()
 
     finally:
+        try:
+            if preview_writer is not None:
+                preview_writer.release()
+                print(f"[Save] preview video -> {args.preview_video}")
+        except Exception as e:
+            print("[Save] preview video failed:", e)
         try:
             if 'index_lines' in locals() and index_lines:
                 with open(os.path.join(cfg.out_root,"index.csv"),"w",encoding="utf-8") as f:

@@ -5,4 +5,5 @@
     video.py     mp4 读写（imageio-ffmpeg 自带的 ffmpeg，libx264）
     export.py    一段 sequence → 控制目录（几段 mp4 + manifest.json + 模型输入模板）
     check.py     压缩损失检查与帧对齐检查
+    jobs.py      Cosmos Transfer2.5 推理任务包（步骤 6）：选 93 帧窗口、提示词、官方格式的 spec、job.json 帧号映射
 """

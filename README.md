@@ -4,7 +4,7 @@ A CARLA-based pipeline for generating labelled driving data, built around one re
 
 The project started as a real-time 2D/3D perception demo (CARLA + ROS 2 + YOLO + OpenPCDet). It is being reworked into a data pipeline whose output can serve as structured input and reference labels for generative world models, so that the question "do the labels still hold after generation?" can be answered with numbers.
 
-> **Status: work in progress.** Exact ground truth and reproducible multi-modal capture are implemented and validated. Scenario generation and the generative part are not done yet. See [Roadmap](#roadmap).
+> **Status: work in progress.** Exact ground truth, reproducible multi-modal capture and scripted OpenSCENARIO scenarios are implemented and validated. The generative part is not done yet. See [Roadmap](#roadmap).
 
 ---
 
@@ -58,6 +58,42 @@ Reproducibility is reported on two levels, because they behave differently. Meas
 
 Each object carries a `track_id` that is stable across runs, so the same vehicle can be matched between weather variants.
 
+### Scripted scenarios from OpenDRIVE and OpenSCENARIO
+
+Traffic can be random (Traffic Manager) or scripted. Scripted scenarios are generated from Python as OpenSCENARIO 1.0 files and executed with CARLA ScenarioRunner used as a library, so that the capture loop keeps control of the simulation tick.
+
+**OpenDRIVE.** `scenarios/opendrive.py` parses the road network and converts (road, lane, s) to world coordinates. Checked against CARLA's own `get_waypoint_xodr` at 1600 points on all non-junction driving lanes of Town10HD_Opt: maximum position error 0.000026 m, maximum heading error 0.000042°.
+
+**Logical scenarios.** Three, all traffic disturbances in the sense of ISO 34502; perception disturbances are added through the weather of the capture configuration:
+
+| Logical scenario | Parameters |
+|---|---|
+| `lead_brake` | ego speed, initial gap, brake time, lead deceleration, ego brake gap, ego deceleration |
+| `cut_in` | ego speed, speed difference, initial lead, cut-in gap, lane-change distance, final speed, deceleration, ego reaction time |
+| `pedestrian_crossing` | ego speed, pedestrian distance, pedestrian speed, trigger distance, ego brake distance, side |
+
+Concrete scenarios are drawn by grid or Latin hypercube sampling, filtered by a kinematic plausibility check, and reported with one- and two-parameter coverage.
+
+**Conformance.** What a scenario file says is not what the simulator does, so every captured scenario is measured and compared with its specification. 16 scenarios sampled by Latin hypercube (`04_generate_scenarios.py all --method lhs -n 8 --seed 0`), all completed, none with a collision, mean and maximum absolute relative deviation:
+
+| Quantity | Mean | Max |
+|---|---|---|
+| Cruise speeds | 0.1% | 0.2% |
+| Initial gap, `lead_brake` | 0.1% | 0.1% |
+| Lead and ego deceleration, `lead_brake` | 1.3–1.8% | 3.2% |
+| Initial pedestrian distance | 0.9% | 1.5% |
+| Pedestrian speed | 4.4% | 5.2% |
+| Gap at start of lane change, `cut_in` | 1.8% | 3.4% |
+| Predicted event times, `cut_in` | 2.7–4.0% | 7.0% |
+| Cut-in vehicle deceleration | 17.6% | 43.2% |
+| Lane-change distance (nominal value) | 27.2% | 58.4% |
+
+The last two rows are not fixed. The lane change is ScenarioRunner's implementation: its length relative to the specified one varied between 0.71 and 1.39 over eight calibration runs, so no correction factor is applied and the row is reported as an implementation deviation. The cut-in vehicle brakes harder than specified only when braking follows the lane change directly; the cause is not established.
+
+A first version of the scenarios looked correct at the default parameters and was off by 15–48% on sampled ones. Two causes: distances were specified along the road reference line although the vehicles drive on a lane that is 13% longer on the outside of a curve, and the kinematic prediction treated the curved road as straight. Distances are now arc lengths along the ego lane.
+
+**Reproducibility.** A scenario captured twice, and the same scenario in clear weather, hard rain and at night: ego and object positions differ by 0 m, the scenario status is identical in every frame, visible pixel counts per object are identical.
+
 ### Findings about CARLA 0.9.16
 
 Each of these was established by experiment, and each one affects label quality:
@@ -72,6 +108,23 @@ Each of these was established by experiment, and each one affects label quality:
 - **Repeated map reloads in one client process can crash it.** A segmentation fault occurred on the fifth capture in the same process.
 - **Actor ids are not stable across runs.** The server keeps counting after a map reload, so the same vehicle had id 1184 in one run and 1332 in the next. Objects have to be matched by spawn order.
 - **Rendering is not deterministic even when the state is.** See the reproducibility table above.
+- **Rendering can fail silently.** In one capture, frames 30–59 of the RGB stream turned pink over up to 34% of the image while state, depth and segmentation stayed correct; an identical re-run was clean. It happened with two CARLA servers on one GPU, which may have been the trigger but was not confirmed. Every capture now checks each RGB frame and reports suspect frames in `meta.json` (`scripts/03_check_images.py` scans existing data). The detector is tuned to this one failure pattern: clean data peaks at 0.41% flagged pixels, corrupted frames start at 17.9%.
+
+### Findings about ScenarioRunner 0.9.16
+
+Established by experiment, except where marked as read from the code. Each one silently changes what a scenario does.
+
+- **It reads OpenSCENARIO 1.0 only** and needs `py-trees==0.8.3`.
+- **It overwrites the weather.** Without an `EnvironmentAction` it sets all weather parameters to zero. The capture subclasses the scenario so that no weather node is created, and fails if the weather at the end differs from the configuration.
+- **`dynamicsDimension="rate"` is read as a duration in seconds.** A specified 4 m/s² produced about 7.8 m/s². Scripted vehicles use `simple_vehicle_control` with `max_deceleration` instead (4.15–4.27 m/s² measured).
+- **A `StopTrigger` on the Storyboard is ignored.** Only one inside an `Act` ends the scenario.
+- **The scenario ends as soon as all events have finished**, which can be before the stop trigger. Speed actions therefore last for the whole scenario duration.
+- **The `delay` of a condition is applied before the condition is evaluated**, not after it becomes true, so it cannot express a reaction time.
+- **`LanePosition` offset has the opposite sign** to the standard. The generator always writes 0.
+- **A lane change with `dynamicsDimension="time"` crashes the Python client** with a segmentation fault (`waypoint.next(inf)`), leaving the server in synchronous mode; the server crashed shortly afterwards. `AbsoluteTargetLane` raises an exception. Only `RelativeTargetLane` with a distance works.
+- **The map name in the scenario file must be the short name** (`Town10HD_Opt`), otherwise ScenarioRunner reloads the world itself.
+- **`conditionEdge` is ignored** (read from the code): conditions are level-triggered.
+- **Pedestrians do not reach the specified speed above about 1.5 m/s**: 1.8 specified gave 1.71, 1.97 gave 1.88.
 
 ### Known limitations
 
@@ -79,7 +132,9 @@ Each of these was established by experiment, and each one affects label quality:
 - The amodal box of thin objects is loose: for pedestrians the visible box is about 62% as wide as the amodal one. Use the visible box as the 2D detection reference.
 - Two-wheeler boxes include the rider, whereas COCO labels the rider as a separate person.
 - The semantic LiDAR is an ideal sensor: no intensity, no noise, no dropped points.
-- Traffic is random autopilot traffic. Scripted scenarios are the next step.
+- Scripted scenarios exist only for Town10HD_Opt, whose longest road is 120 m, so every scenario runs through a curve.
+- Scripted vehicles are moved by setting their velocity, not by tyre physics. This makes decelerations controllable and is not a vehicle-dynamics simulation.
+- The image-corruption check recognises one failure pattern only.
 
 ---
 
@@ -92,17 +147,28 @@ capture/      geometry.py    transforms, projection, boxes (pure NumPy)
               labels.py      ground truth from actor state
               config.py      capture configuration (YAML -> dataclasses)
               weather.py     weather presets and overrides
-              recorder.py    the capture loop
+              recorder.py    the capture loop (random traffic or scenario)
+              scenario.py    ScenarioRunner used as a library
               dataset.py     sequence writer and reader
               compare.py     reproducibility metrics
+              quality.py     RGB corruption check
               visualize.py   overlays, depth and instance colouring
-configs/      capture configurations: clear noon, hard rain, foggy night
+scenarios/    opendrive.py   OpenDRIVE reader: reference line, lanes, s/t -> world
+              logical.py     logical scenarios -> OpenSCENARIO 1.0, kinematic prediction
+              sampling.py    grid and Latin hypercube sampling, coverage
+              conformance.py specified versus measured
+              examples/      one concrete scenario per logical scenario, with a walkthrough
+configs/      capture configurations
 scripts/      00_hello_carla.py        connection smoke test
               02_gt_demo.py            label statistics on random traffic
               03_capture.py            capture a sequence from a config
               03_compare_runs.py       compare two sequences
               03_inspect_sequence.py   contact sheet of all modalities
-tests/        44 unit tests, no simulator required
+              03_check_images.py       scan sequences for corrupted RGB frames
+              04_export_opendrive.py   export the map and validate the reader against CARLA
+              04_generate_scenarios.py sample concrete scenarios
+              04_run_scenarios.py      capture a directory of scenarios and check conformance
+tests/        132 unit tests, no simulator required
 docs/         DATA_FORMAT.md
 legacy/       the original real-time pipeline (ROS 2, RTSP, YOLO, OpenPCDet), kept for reference
 ```
@@ -129,6 +195,14 @@ Download [CARLA 0.9.16](https://github.com/carla-simulator/carla/releases/tag/0.
 
 The client library version must match the server version exactly.
 
+Scripted scenarios additionally need ScenarioRunner, which is not a pip package:
+
+```bash
+git clone --depth 1 --branch v0.9.16 https://github.com/carla-simulator/scenario_runner.git ~/carla/scenario_runner
+```
+
+`SCENARIO_RUNNER_ROOT` and `CARLA_ROOT` override the default locations `~/carla/scenario_runner` and `~/carla/CARLA_0.9.16`. Random-traffic capture works without it.
+
 ## Usage
 
 ```bash
@@ -145,6 +219,13 @@ python scripts/03_capture.py configs/hard_rain_noon.yaml --out data/seq/rain
 python scripts/03_inspect_sequence.py data/seq/clear_a data/seq/rain --frames 60
 ```
 
+```bash
+# scripted scenarios: sample, capture each in its own process, check conformance
+python scripts/04_export_opendrive.py
+python scripts/04_generate_scenarios.py all --method lhs -n 8 --seed 0 --out scenarios/generated/demo
+python scripts/04_run_scenarios.py scenarios/generated/demo --out data/scn/demo
+```
+
 Each capture reloads the map and must run as its own process. A 200-frame sequence at 1280×720 takes about 70 s and 480 MB.
 
 ---
@@ -155,7 +236,7 @@ Each capture reloads the map and must run as its own process. A 200-frame sequen
 - [x] Legacy pipeline running in the new environment
 - [x] Exact ground truth with pedestrians, validated against instance segmentation
 - [x] Reproducible multi-modal capture: strict sensor synchronisation, depth and segmentation output, poses, calibration, weather, seeds
-- [ ] Programmatic OpenSCENARIO generation with parameter sweeps, executed in CARLA
+- [x] Programmatic OpenSCENARIO generation with parameter sweeps, executed in CARLA, with conformance checks
 - [ ] Control videos (depth, segmentation, edges) for conditional video generation
 - [ ] Zero-shot generation with a world foundation model
 - [ ] Label-consistency evaluation: detection AP against simulator labels, object survival by distance, hallucination rate

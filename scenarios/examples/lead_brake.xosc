@@ -1,0 +1,237 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  逻辑场景 lead_brake（前车急刹），ISO 34502：交通扰动 / 本车道前车减速
+  自车与前车同车道同速行驶，前车在给定时刻以给定减速度刹停；自车在两车中心距小于阈值时制动到停止。
+  选址：Town10HD_Opt 道路 10，自车车道 -1，起点 s = 10.0 m
+  参数：
+    ego_speed_mps            = 8.33 m/s    自车与前车的初速度（8.33 m/s ≈ 30 km/h）
+    initial_gap_m            = 25.0 m    初始中心距，沿自车车道中心线的弧长
+    brake_time_s             = 2.0 s    前车开始制动的仿真时间
+    lead_decel_mps2          = 4.0 m/s^2    前车减速度（控制器 max_deceleration）
+    ego_brake_gap_m          = 18.0 m    两车中心直线距离小于它时自车开始制动
+    ego_decel_mps2           = 5.0 m/s^2    自车减速度（控制器 max_deceleration）
+    duration_s               = 10.0 s    场景时长：仿真时间超过它时 Act 的 StopTrigger 结束场景
+  由参数换算、实际写进本文件的数值（几何来源 builtin_town10）：
+    ego_s_m                  = 10.0
+    lead_s_m                 = 33.9371
+  位置/间距类参数是沿自车车道中心线的弧长，触发距离是中心直线距离（见 scenarios/logical.py 第五节）。
+  由 scripts/04_generate_scenarios.py 生成，参数已代入为具体数值。
+-->
+<OpenSCENARIO xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="OpenScenario.xsd">
+  <!-- 文件头：revMajor=1 revMinor=0 表示 OpenSCENARIO 1.0（ScenarioRunner 只支持 1.0） -->
+  <FileHeader description="lead_brake" author="carla-perception-pipeline" revMajor="1" revMinor="0" date="2026-01-01T00:00:00" />
+  <CatalogLocations />
+  <!-- 路网：LogicFile 是 CARLA 地图名，SR 据此确认/加载地图 -->
+  <RoadNetwork>
+    <LogicFile filepath="Town10HD_Opt" />
+  </RoadNetwork>
+  <!-- 演员表：hero 是自车（必须第一个），其余实体名就是它在场景里的角色名 -->
+  <Entities>
+    <ScenarioObject name="hero">
+      <Vehicle name="vehicle.lincoln.mkz_2020" vehicleCategory="car">
+        <BoundingBox>
+          <Center x="1.4" y="0.0" z="0.75" />
+          <Dimensions width="2.1" length="4.9" height="1.5" />
+        </BoundingBox>
+        <Performance maxSpeed="69.444" maxDeceleration="10.0" maxAcceleration="10.0" />
+        <Axles>
+          <FrontAxle maxSteering="0.5" wheelDiameter="0.65" trackWidth="1.6" positionX="2.9" positionZ="0.33" />
+          <RearAxle maxSteering="0.0" wheelDiameter="0.65" trackWidth="1.6" positionX="0.0" positionZ="0.33" />
+        </Axles>
+        <Properties>
+          <Property name="type" value="ego_vehicle" />
+        </Properties>
+      </Vehicle>
+    </ScenarioObject>
+    <ScenarioObject name="lead">
+      <Vehicle name="vehicle.tesla.model3" vehicleCategory="car">
+        <BoundingBox>
+          <Center x="1.4" y="0.0" z="0.75" />
+          <Dimensions width="2.1" length="4.9" height="1.5" />
+        </BoundingBox>
+        <Performance maxSpeed="69.444" maxDeceleration="10.0" maxAcceleration="10.0" />
+        <Axles>
+          <FrontAxle maxSteering="0.5" wheelDiameter="0.65" trackWidth="1.6" positionX="2.9" positionZ="0.33" />
+          <RearAxle maxSteering="0.0" wheelDiameter="0.65" trackWidth="1.6" positionX="0.0" positionZ="0.33" />
+        </Axles>
+        <Properties>
+          <Property name="type" value="simulation" />
+        </Properties>
+      </Vehicle>
+    </ScenarioObject>
+  </Entities>
+  <Storyboard>
+    <!-- 开场（t=0 一次性执行）：指定控制器、放到起点（LanePosition, offset=0）、给初速度 -->
+    <Init>
+      <Actions>
+        <Private entityRef="hero">
+          <PrivateAction>
+            <ControllerAction>
+              <OverrideControllerValueAction>
+                <Throttle active="false" value="0.0" />
+                <Brake active="false" value="0.0" />
+                <Clutch active="false" value="0.0" />
+                <ParkingBrake active="false" value="0.0" />
+                <SteeringWheel active="false" value="0.0" />
+                <Gear active="false" number="0.0" />
+              </OverrideControllerValueAction>
+              <AssignControllerAction>
+                <Controller name="SimpleVehicleControl">
+                  <Properties>
+                    <Property name="module" value="simple_vehicle_control" />
+                    <Property name="max_deceleration" value="5.0" />
+                  </Properties>
+                </Controller>
+              </AssignControllerAction>
+            </ControllerAction>
+          </PrivateAction>
+          <PrivateAction>
+            <TeleportAction>
+              <Position>
+                <LanePosition roadId="10" laneId="-1" s="10.0" offset="0.0" />
+              </Position>
+            </TeleportAction>
+          </PrivateAction>
+          <PrivateAction>
+            <LongitudinalAction>
+              <SpeedAction>
+                <SpeedActionDynamics dynamicsShape="step" value="0.0" dynamicsDimension="time" />
+                <SpeedActionTarget>
+                  <AbsoluteTargetSpeed value="8.33" />
+                </SpeedActionTarget>
+              </SpeedAction>
+            </LongitudinalAction>
+          </PrivateAction>
+        </Private>
+        <Private entityRef="lead">
+          <PrivateAction>
+            <ControllerAction>
+              <OverrideControllerValueAction>
+                <Throttle active="false" value="0.0" />
+                <Brake active="false" value="0.0" />
+                <Clutch active="false" value="0.0" />
+                <ParkingBrake active="false" value="0.0" />
+                <SteeringWheel active="false" value="0.0" />
+                <Gear active="false" number="0.0" />
+              </OverrideControllerValueAction>
+              <AssignControllerAction>
+                <Controller name="SimpleVehicleControl">
+                  <Properties>
+                    <Property name="module" value="simple_vehicle_control" />
+                    <Property name="max_deceleration" value="4.0" />
+                  </Properties>
+                </Controller>
+              </AssignControllerAction>
+            </ControllerAction>
+          </PrivateAction>
+          <PrivateAction>
+            <TeleportAction>
+              <Position>
+                <LanePosition roadId="10" laneId="-1" s="33.9371" offset="0.0" />
+              </Position>
+            </TeleportAction>
+          </PrivateAction>
+          <PrivateAction>
+            <LongitudinalAction>
+              <SpeedAction>
+                <SpeedActionDynamics dynamicsShape="step" value="0.0" dynamicsDimension="time" />
+                <SpeedActionTarget>
+                  <AbsoluteTargetSpeed value="8.33" />
+                </SpeedActionTarget>
+              </SpeedAction>
+            </LongitudinalAction>
+          </PrivateAction>
+        </Private>
+      </Actions>
+    </Init>
+    <!-- 故事：Act（幕）里的每个 ManeuverGroup 是一个演员的机动；Event 在 StartTrigger 满足时执行 Action -->
+    <Story name="LeadBrake_story">
+      <Act name="LeadBrake_act">
+        <ManeuverGroup name="LeadManeuverGroup" maximumExecutionCount="1">
+          <Actors selectTriggeringEntities="false">
+            <EntityRef entityRef="lead" />
+          </Actors>
+          <Maneuver name="LeadManeuver">
+            <Event name="LeadBrakeEvent" priority="overwrite" maximumExecutionCount="1">
+              <Action name="LeadBrakeAction">
+                <PrivateAction>
+                  <LongitudinalAction>
+                    <SpeedAction>
+                      <SpeedActionDynamics dynamicsShape="step" value="10.0" dynamicsDimension="time" />
+                      <SpeedActionTarget>
+                        <AbsoluteTargetSpeed value="0.0" />
+                      </SpeedActionTarget>
+                    </SpeedAction>
+                  </LongitudinalAction>
+                </PrivateAction>
+              </Action>
+              <StartTrigger>
+                <ConditionGroup>
+                  <Condition name="LeadBrakeTime" delay="0.0" conditionEdge="rising">
+                    <ByValueCondition>
+                      <SimulationTimeCondition value="2.0" rule="greaterThan" />
+                    </ByValueCondition>
+                  </Condition>
+                </ConditionGroup>
+              </StartTrigger>
+            </Event>
+          </Maneuver>
+        </ManeuverGroup>
+        <ManeuverGroup name="EgoManeuverGroup" maximumExecutionCount="1">
+          <Actors selectTriggeringEntities="false">
+            <EntityRef entityRef="hero" />
+          </Actors>
+          <Maneuver name="EgoManeuver">
+            <Event name="EgoBrakeEvent" priority="overwrite" maximumExecutionCount="1">
+              <Action name="EgoBrakeAction">
+                <PrivateAction>
+                  <LongitudinalAction>
+                    <SpeedAction>
+                      <SpeedActionDynamics dynamicsShape="step" value="10.0" dynamicsDimension="time" />
+                      <SpeedActionTarget>
+                        <AbsoluteTargetSpeed value="0.0" />
+                      </SpeedActionTarget>
+                    </SpeedAction>
+                  </LongitudinalAction>
+                </PrivateAction>
+              </Action>
+              <StartTrigger>
+                <ConditionGroup>
+                  <Condition name="EgoCloseToLead" delay="0.0" conditionEdge="rising">
+                    <ByEntityCondition>
+                      <TriggeringEntities triggeringEntitiesRule="any">
+                        <EntityRef entityRef="hero" />
+                      </TriggeringEntities>
+                      <EntityCondition>
+                        <RelativeDistanceCondition value="18.0" freespace="false" entityRef="lead" rule="lessThan" relativeDistanceType="cartesianDistance" />
+                      </EntityCondition>
+                    </ByEntityCondition>
+                  </Condition>
+                </ConditionGroup>
+              </StartTrigger>
+            </Event>
+          </Maneuver>
+        </ManeuverGroup>
+        <StartTrigger>
+          <ConditionGroup>
+            <Condition name="ActStart" delay="0.0" conditionEdge="rising">
+              <ByValueCondition>
+                <SimulationTimeCondition value="0.0" rule="greaterThan" />
+              </ByValueCondition>
+            </Condition>
+          </ConditionGroup>
+        </StartTrigger>
+        <StopTrigger>
+          <ConditionGroup>
+            <Condition name="ScenarioDuration" delay="0.0" conditionEdge="rising">
+              <ByValueCondition>
+                <SimulationTimeCondition value="10.0" rule="greaterThan" />
+              </ByValueCondition>
+            </Condition>
+          </ConditionGroup>
+        </StopTrigger>
+      </Act>
+    </Story>
+    <StopTrigger />
+  </Storyboard>
+</OpenSCENARIO>

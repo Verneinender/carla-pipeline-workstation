@@ -1,0 +1,211 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  逻辑场景 pedestrian_crossing（行人横穿），ISO 34502：交通扰动 / 行人横穿
+  行人在自车接近到给定距离时从路边横穿车道；自车在与行人的距离小于阈值时制动到停止。
+  选址：Town10HD_Opt 道路 10，自车车道 -1，起点 s = 40.0 m
+  参数：
+    ego_speed_mps            = 8.33 m/s    自车初速度
+    walker_ahead_m           = 45.0 m    行人横穿线在自车起点前方的弧长（沿自车车道）
+    walker_speed_mps         = 1.5 m/s    行人横穿速度
+    trigger_distance_m       = 25.0 m    自车与行人的中心直线距离小于它时行人起步
+    ego_brake_distance_m     = 15.0 m    自车与行人的中心直线距离小于它时自车制动
+    ego_decel_mps2           = 5.0 m/s^2    自车减速度
+    side                     = right    行人从自车行驶方向的哪一侧出发
+    duration_s               = 10.0 s    场景时长：仿真时间超过它时 Act 的 StopTrigger 结束场景
+  由参数换算、实际写进本文件的数值（几何来源 builtin_town10）：
+    ego_s_m                  = 40.0
+    walker_s_m               = 84.0007
+    walker_lane_id           = -3
+  位置/间距类参数是沿自车车道中心线的弧长，触发距离是中心直线距离（见 scenarios/logical.py 第五节）。
+  由 scripts/04_generate_scenarios.py 生成，参数已代入为具体数值。
+-->
+<OpenSCENARIO xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="OpenScenario.xsd">
+  <!-- 文件头：revMajor=1 revMinor=0 表示 OpenSCENARIO 1.0（ScenarioRunner 只支持 1.0） -->
+  <FileHeader description="pedestrian_crossing" author="carla-perception-pipeline" revMajor="1" revMinor="0" date="2026-01-01T00:00:00" />
+  <CatalogLocations />
+  <!-- 路网：LogicFile 是 CARLA 地图名，SR 据此确认/加载地图 -->
+  <RoadNetwork>
+    <LogicFile filepath="Town10HD_Opt" />
+  </RoadNetwork>
+  <!-- 演员表：hero 是自车（必须第一个），其余实体名就是它在场景里的角色名 -->
+  <Entities>
+    <ScenarioObject name="hero">
+      <Vehicle name="vehicle.lincoln.mkz_2020" vehicleCategory="car">
+        <BoundingBox>
+          <Center x="1.4" y="0.0" z="0.75" />
+          <Dimensions width="2.1" length="4.9" height="1.5" />
+        </BoundingBox>
+        <Performance maxSpeed="69.444" maxDeceleration="10.0" maxAcceleration="10.0" />
+        <Axles>
+          <FrontAxle maxSteering="0.5" wheelDiameter="0.65" trackWidth="1.6" positionX="2.9" positionZ="0.33" />
+          <RearAxle maxSteering="0.0" wheelDiameter="0.65" trackWidth="1.6" positionX="0.0" positionZ="0.33" />
+        </Axles>
+        <Properties>
+          <Property name="type" value="ego_vehicle" />
+        </Properties>
+      </Vehicle>
+    </ScenarioObject>
+    <ScenarioObject name="walker">
+      <Pedestrian name="walker.pedestrian.0001" pedestrianCategory="pedestrian" model="walker.pedestrian.0001" mass="80.0">
+        <BoundingBox>
+          <Center x="0.0" y="0.0" z="0.9" />
+          <Dimensions width="0.5" length="0.5" height="1.8" />
+        </BoundingBox>
+        <Properties>
+          <Property name="type" value="simulation" />
+        </Properties>
+      </Pedestrian>
+    </ScenarioObject>
+  </Entities>
+  <Storyboard>
+    <!-- 开场（t=0 一次性执行）：指定控制器、放到起点（LanePosition, offset=0）、给初速度 -->
+    <Init>
+      <Actions>
+        <Private entityRef="hero">
+          <PrivateAction>
+            <ControllerAction>
+              <OverrideControllerValueAction>
+                <Throttle active="false" value="0.0" />
+                <Brake active="false" value="0.0" />
+                <Clutch active="false" value="0.0" />
+                <ParkingBrake active="false" value="0.0" />
+                <SteeringWheel active="false" value="0.0" />
+                <Gear active="false" number="0.0" />
+              </OverrideControllerValueAction>
+              <AssignControllerAction>
+                <Controller name="SimpleVehicleControl">
+                  <Properties>
+                    <Property name="module" value="simple_vehicle_control" />
+                    <Property name="max_deceleration" value="5.0" />
+                  </Properties>
+                </Controller>
+              </AssignControllerAction>
+            </ControllerAction>
+          </PrivateAction>
+          <PrivateAction>
+            <TeleportAction>
+              <Position>
+                <LanePosition roadId="10" laneId="-1" s="40.0" offset="0.0" />
+              </Position>
+            </TeleportAction>
+          </PrivateAction>
+          <PrivateAction>
+            <LongitudinalAction>
+              <SpeedAction>
+                <SpeedActionDynamics dynamicsShape="step" value="0.0" dynamicsDimension="time" />
+                <SpeedActionTarget>
+                  <AbsoluteTargetSpeed value="8.33" />
+                </SpeedActionTarget>
+              </SpeedAction>
+            </LongitudinalAction>
+          </PrivateAction>
+        </Private>
+        <Private entityRef="walker">
+          <PrivateAction>
+            <TeleportAction>
+              <Position>
+                <LanePosition roadId="10" laneId="-3" s="84.0007" offset="0.0">
+                  <Orientation h="1.5708" p="0.0" r="0.0" type="relative" />
+                </LanePosition>
+              </Position>
+            </TeleportAction>
+          </PrivateAction>
+        </Private>
+      </Actions>
+    </Init>
+    <!-- 故事：Act（幕）里的每个 ManeuverGroup 是一个演员的机动；Event 在 StartTrigger 满足时执行 Action -->
+    <Story name="PedestrianCrossing_story">
+      <Act name="PedestrianCrossing_act">
+        <ManeuverGroup name="WalkerManeuverGroup" maximumExecutionCount="1">
+          <Actors selectTriggeringEntities="false">
+            <EntityRef entityRef="walker" />
+          </Actors>
+          <Maneuver name="WalkerManeuver">
+            <Event name="WalkerCrossEvent" priority="overwrite" maximumExecutionCount="1">
+              <Action name="WalkerCrossAction">
+                <PrivateAction>
+                  <LongitudinalAction>
+                    <SpeedAction>
+                      <SpeedActionDynamics dynamicsShape="step" value="10.0" dynamicsDimension="time" />
+                      <SpeedActionTarget>
+                        <AbsoluteTargetSpeed value="1.5" />
+                      </SpeedActionTarget>
+                    </SpeedAction>
+                  </LongitudinalAction>
+                </PrivateAction>
+              </Action>
+              <StartTrigger>
+                <ConditionGroup>
+                  <Condition name="EgoNearWalker" delay="0.0" conditionEdge="rising">
+                    <ByEntityCondition>
+                      <TriggeringEntities triggeringEntitiesRule="any">
+                        <EntityRef entityRef="hero" />
+                      </TriggeringEntities>
+                      <EntityCondition>
+                        <RelativeDistanceCondition value="25.0" freespace="false" entityRef="walker" rule="lessThan" relativeDistanceType="cartesianDistance" />
+                      </EntityCondition>
+                    </ByEntityCondition>
+                  </Condition>
+                </ConditionGroup>
+              </StartTrigger>
+            </Event>
+          </Maneuver>
+        </ManeuverGroup>
+        <ManeuverGroup name="EgoManeuverGroup" maximumExecutionCount="1">
+          <Actors selectTriggeringEntities="false">
+            <EntityRef entityRef="hero" />
+          </Actors>
+          <Maneuver name="EgoManeuver">
+            <Event name="EgoBrakeEvent" priority="overwrite" maximumExecutionCount="1">
+              <Action name="EgoBrakeAction">
+                <PrivateAction>
+                  <LongitudinalAction>
+                    <SpeedAction>
+                      <SpeedActionDynamics dynamicsShape="step" value="10.0" dynamicsDimension="time" />
+                      <SpeedActionTarget>
+                        <AbsoluteTargetSpeed value="0.0" />
+                      </SpeedActionTarget>
+                    </SpeedAction>
+                  </LongitudinalAction>
+                </PrivateAction>
+              </Action>
+              <StartTrigger>
+                <ConditionGroup>
+                  <Condition name="EgoCloseToWalker" delay="0.0" conditionEdge="rising">
+                    <ByEntityCondition>
+                      <TriggeringEntities triggeringEntitiesRule="any">
+                        <EntityRef entityRef="hero" />
+                      </TriggeringEntities>
+                      <EntityCondition>
+                        <RelativeDistanceCondition value="15.0" freespace="false" entityRef="walker" rule="lessThan" relativeDistanceType="cartesianDistance" />
+                      </EntityCondition>
+                    </ByEntityCondition>
+                  </Condition>
+                </ConditionGroup>
+              </StartTrigger>
+            </Event>
+          </Maneuver>
+        </ManeuverGroup>
+        <StartTrigger>
+          <ConditionGroup>
+            <Condition name="ActStart" delay="0.0" conditionEdge="rising">
+              <ByValueCondition>
+                <SimulationTimeCondition value="0.0" rule="greaterThan" />
+              </ByValueCondition>
+            </Condition>
+          </ConditionGroup>
+        </StartTrigger>
+        <StopTrigger>
+          <ConditionGroup>
+            <Condition name="ScenarioDuration" delay="0.0" conditionEdge="rising">
+              <ByValueCondition>
+                <SimulationTimeCondition value="10.0" rule="greaterThan" />
+              </ByValueCondition>
+            </Condition>
+          </ConditionGroup>
+        </StopTrigger>
+      </Act>
+    </Story>
+    <StopTrigger />
+  </Storyboard>
+</OpenSCENARIO>

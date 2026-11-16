@@ -1,0 +1,50 @@
+{
+  "name": "lead_brake",
+  "title": "前车急刹",
+  "iso34502_category": "traffic_disturbance",
+  "iso34502_label": "交通扰动 / 本车道前车减速",
+  "params": {
+    "ego_speed_mps": 8.33,
+    "initial_gap_m": 25.0,
+    "brake_time_s": 2.0,
+    "lead_decel_mps2": 4.0,
+    "ego_brake_gap_m": 18.0,
+    "ego_decel_mps2": 5.0,
+    "duration_s": 10.0
+  },
+  "param_units": {
+    "ego_speed_mps": "m/s",
+    "initial_gap_m": "m",
+    "brake_time_s": "s",
+    "lead_decel_mps2": "m/s^2",
+    "ego_brake_gap_m": "m",
+    "ego_decel_mps2": "m/s^2",
+    "duration_s": "s"
+  },
+  "site": {
+    "road_id": 10,
+    "lane_id": -1,
+    "start_s_m": 10.0,
+    "map_name": "Town10HD_Opt"
+  },
+  "sampling": {
+    "method": "defaults",
+    "seed": null,
+    "index": 0
+  },
+  "scenariogeneration_version": "0.16.7",
+  "predicted_events": {
+    "lead_brake_start": 2.05,
+    "ego_brake_start": 3.9,
+    "lead_stop": 4.1,
+    "ego_stop": 5.55,
+    "ego_brake_distance_m": 17.828
+  },
+  "predicted_min_center_gap_m": 11.288,
+  "derived": {
+    "ego_s_m": 10.0,
+    "lead_s_m": 33.9371,
+    "geometry_source": "builtin_town10"
+  },
+  "note": "位置/间距类参数是沿自车车道中心线的弧长，触发距离是中心直线距离；预测是理想运动学，与仿真会有小偏差"
+}

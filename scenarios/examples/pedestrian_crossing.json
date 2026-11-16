@@ -1,0 +1,52 @@
+{
+  "name": "pedestrian_crossing",
+  "title": "行人横穿",
+  "iso34502_category": "traffic_disturbance",
+  "iso34502_label": "交通扰动 / 行人横穿",
+  "params": {
+    "ego_speed_mps": 8.33,
+    "walker_ahead_m": 45.0,
+    "walker_speed_mps": 1.5,
+    "trigger_distance_m": 25.0,
+    "ego_brake_distance_m": 15.0,
+    "ego_decel_mps2": 5.0,
+    "side": "right",
+    "duration_s": 10.0
+  },
+  "param_units": {
+    "ego_speed_mps": "m/s",
+    "walker_ahead_m": "m",
+    "walker_speed_mps": "m/s",
+    "trigger_distance_m": "m",
+    "ego_brake_distance_m": "m",
+    "ego_decel_mps2": "m/s^2",
+    "side": "",
+    "duration_s": "s"
+  },
+  "site": {
+    "road_id": 10,
+    "lane_id": -1,
+    "start_s_m": 40.0,
+    "map_name": "Town10HD_Opt"
+  },
+  "sampling": {
+    "method": "defaults",
+    "seed": null,
+    "index": 0
+  },
+  "scenariogeneration_version": "0.16.7",
+  "predicted_events": {
+    "walker_start": 2.55,
+    "ego_brake_start": 3.75,
+    "ego_stop": 5.4,
+    "walker_enters_ego_path": 5.75
+  },
+  "predicted_min_center_gap_m": 7.457,
+  "derived": {
+    "ego_s_m": 40.0,
+    "walker_s_m": 84.0007,
+    "walker_lane_id": -3,
+    "geometry_source": "builtin_town10"
+  },
+  "note": "位置/间距类参数是沿自车车道中心线的弧长，触发距离是中心直线距离；预测是理想运动学，与仿真会有小偏差"
+}

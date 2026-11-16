@@ -12,6 +12,7 @@ legacy/3d/detect_root/**
 legacy/3d/eval_root/**
 data/
 outputs/
+scenarios/generated/
 !**/.gitkeep
 # 上面的 ** 会把子目录也忽略掉，这里把目录重新放行，.gitkeep 才能被看到
 !legacy/client/app/dataset_root/*/

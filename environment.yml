@@ -16,3 +16,16 @@ dependencies:
   - pip:
       - carla==0.9.16          # 客户端库，版本必须与 CARLA 服务器完全一致
       - opencv-python==4.11.0.86   # 固定版本：更新的版本要求 NumPy 2，pip 会悄悄把上面的 numpy=1.26 顶掉
+      # ---- 步骤 4：OpenSCENARIO 场景 ----
+      # ScenarioRunner 本身不是 pip 包：克隆在 ~/carla/scenario_runner（v0.9.16 标签），用 sys.path 引入。
+      # 下面只装它的 OpenSCENARIO 1.0 路径实际 import 的包；它 requirements.txt 里的
+      # numpy==1.24.4 / opencv-python==4.7.0.72 会破坏上面的固定版本，所以不照抄。
+      - py-trees==0.8.3        # ScenarioRunner 的行为树基于 0.8.x 的旧 API（Blackboard、tick_once 等），2.x 不兼容，必须固定
+      - networkx               # atomic_behaviors 和 CARLA agents 的 GlobalRoutePlanner 要用路网图
+      - shapely                # scenario_helper / atomic_criteria / agents 用多边形判断碰撞与重叠；2.x 支持 NumPy 1.26
+      - six                    # carla_data_provider 里用了 six.iteritems（Python 2 兼容遗留）
+      - xmlschema>=3.3.1       # 读 .xosc 时按 OpenSCENARIO.xsd 校验；scenariogeneration 要求 ≥3.3.1，实测新版 API 对 ScenarioRunner 仍可用
+      - ephem                  # weather_sim 用它按日期时间算太阳位置（import 时就需要）
+      - tabulate               # result_writer 打印结果表时用（被 scenario_manager import）
+      - simple-watchdog-timer  # scenariomanager/watchdog.py 在 import 时需要
+      - scenariogeneration==0.16.7   # 用 Python 生成 .xosc / .xodr；固定版本，因为它的默认输出版本和 API 会随版本变化

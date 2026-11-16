@@ -4,7 +4,7 @@ A CARLA-based pipeline for generating labelled driving data, built around one re
 
 The project started as a real-time 2D/3D perception demo (CARLA + ROS 2 + YOLO + OpenPCDet). It is being reworked into a data pipeline whose output can serve as structured input and reference labels for generative world models, so that the question "do the labels still hold after generation?" can be answered with numbers.
 
-> **Status: work in progress.** Exact ground truth, reproducible multi-modal capture and scripted OpenSCENARIO scenarios are implemented and validated. The generative part is not done yet. See [Roadmap](#roadmap).
+> **Status: work in progress.** Exact ground truth, reproducible multi-modal capture, scripted OpenSCENARIO scenarios and control-video export are implemented and validated. The generative part is not done yet. See [Roadmap](#roadmap).
 
 ---
 
@@ -94,6 +94,34 @@ A first version of the scenarios looked correct at the default parameters and wa
 
 **Reproducibility.** A scenario captured twice, and the same scenario in clear weather, hard rain and at night: ego and object positions differ by 0 m, the scenario status is identical in every frame, visible pixel counts per object are identical.
 
+### Control videos for conditional video generation
+
+Models such as Cosmos Transfer generate video from a text prompt plus control videos that fix the structure: depth fixes the 3D layout, segmentation fixes what is where, edges fix outlines. `scripts/05_export_controls.py` turns a captured sequence into `rgb.mp4`, `depth.mp4`, `semantic.mp4`, `instance.mp4` and `edge.mp4`, with a manifest that maps every video frame to a dataset frame.
+
+The encodings follow the source of CARLA's own exporter (`carla_cosmos_gen.py`), because the Cosmos documentation does not specify them: depth is log-scaled and inverted (near is bright), semantic segmentation uses the CityScapes palette, edges are Canny on the blurred image masked to selected classes. Three things differ on purpose:
+
+- **Frames are never resampled.** The official script resamples to 24 fps, which duplicates or drops frames. Here the frame rate is container metadata only, so video frame k is dataset frame n and every generated frame can be compared with its labels.
+- **Instance colours follow `track_id`**, so the same object has the same colour across runs and weather.
+- **The data comes from the captured sequence**, not from replaying a recorder log.
+
+**What compression costs.** Control videos are lossy, and for segmentation the colour of a pixel is its class. Decoding the exported videos and comparing with the images before encoding (93 frames, 1280×720):
+
+| | crf 0, yuv444p | crf 0, yuv420p | crf 12, yuv420p (default) | crf 23, yuv420p |
+|---|---|---|---|---|
+| Size, five videos | 71.0 MB | 45.5 MB | 20.8 MB | 7.5 MB |
+| Semantic class recovered, all pixels | 100% | 97.58% | 97.47% | 96.74% |
+| ... at class boundaries | 100% | 78.1% | 77.2% | 70.9% |
+| ... inside regions | 100% | 100.00% | 100.00% | 99.96% |
+| Pedestrian pixels recovered | 100% | 66.4% | 65.0% | 59.6% |
+| Edge precision / recall | 1 / 1 | 1 / 1 | 1 / 1 | 1 / 1 |
+| Depth, median relative error at 20–50 m | 1.3% | 2.1% | 2.7% | 4.0% |
+
+The loss comes from chroma subsampling, not from the quality setting: with `yuv420p` four pixels share one colour sample, so class boundaries blur even at crf 0, and thin classes suffer most. The interior of regions is unaffected. Labels are therefore always taken from the dataset, never decoded from a control video. Depth carries about 1.1% error from 8-bit quantisation alone.
+
+**Alignment.** Per exported sequence, the pixels of each object in `instance.mp4` are compared with its visible box in the labels of the mapped frame, and again with the labels five frames later as a control. Pedestrian crossing: 100.0% of pixels inside the box when aligned, 26.2% when shifted.
+
+Templates for Cosmos Transfer2.5 (JSON) and Transfer1 (TOML) are written next to the videos. They have not been run against a model yet.
+
 ### Findings about CARLA 0.9.16
 
 Each of these was established by experiment, and each one affects label quality:
@@ -126,6 +154,13 @@ Established by experiment, except where marked as read from the code. Each one s
 - **`conditionEdge` is ignored** (read from the code): conditions are level-triggered.
 - **Pedestrians do not reach the specified speed above about 1.5 m/s**: 1.8 specified gave 1.71, 1.97 gave 1.88.
 
+### Findings about video encoding
+
+- **Feed ffmpeg `rgb24`, not `bgr24`.** With `bgr24` input a grey ramp came back with a mean error of 2.79 levels and unequal channels at crf 0; with `rgb24` it was 0.49. This alone moved the depth error from about 15% to about 3%.
+- **OpenCV ignores the colour-matrix tag.** A video converted and tagged as BT.709 was decoded as BT.601 by `cv2.VideoCapture`. The export uses BT.601 so that OpenCV and ffmpeg agree.
+- **CARLA's example class filter does not do what its comment says.** The colour listed for vehicles in `filter_semantic_classes.yaml` matches no class, so vehicles are not in the edge mask; the official example video confirms it. The default here reproduces the effective behaviour.
+- **Two CARLA sources disagree on the Terrain colour.** `open3d_lidar.py` has (145, 170, 100), the library has (152, 251, 152). The palette here is the 29 colours found byte for byte in the 0.9.16 client library.
+
 ### Known limitations
 
 - Visibility is a pixel count, not an occlusion ratio. A true ratio needs the unoccluded silhouette of each object.
@@ -135,6 +170,7 @@ Established by experiment, except where marked as read from the code. Each one s
 - Scripted scenarios exist only for Town10HD_Opt, whose longest road is 120 m, so every scenario runs through a curve.
 - Scripted vehicles are moved by setting their velocity, not by tyre physics. This makes decelerations controllable and is not a vehicle-dynamics simulation.
 - The image-corruption check recognises one failure pattern only.
+- Control videos have not been run through a generative model yet. Whether the segmentation control should be the semantic or the instance video is not stated in the Cosmos documentation and is open.
 
 ---
 
@@ -153,6 +189,10 @@ capture/      geometry.py    transforms, projection, boxes (pure NumPy)
               compare.py     reproducibility metrics
               quality.py     RGB corruption check
               visualize.py   overlays, depth and instance colouring
+conditioning/ controls.py    depth, segmentation, instance and edge control images
+              video.py       H.264 writer and reader
+              export.py      sequence -> control videos, manifest, model input templates
+              check.py       compression loss and frame alignment
 scenarios/    opendrive.py   OpenDRIVE reader: reference line, lanes, s/t -> world
               logical.py     logical scenarios -> OpenSCENARIO 1.0, kinematic prediction
               sampling.py    grid and Latin hypercube sampling, coverage
@@ -165,10 +205,12 @@ scripts/      00_hello_carla.py        connection smoke test
               03_compare_runs.py       compare two sequences
               03_inspect_sequence.py   contact sheet of all modalities
               03_check_images.py       scan sequences for corrupted RGB frames
+              05_export_controls.py    export control videos and check them
+              05_inspect_controls.py   contact sheet decoded from the videos
               04_export_opendrive.py   export the map and validate the reader against CARLA
               04_generate_scenarios.py sample concrete scenarios
               04_run_scenarios.py      capture a directory of scenarios and check conformance
-tests/        132 unit tests, no simulator required
+tests/        149 unit tests, no simulator required
 docs/         DATA_FORMAT.md
 legacy/       the original real-time pipeline (ROS 2, RTSP, YOLO, OpenPCDet), kept for reference
 ```
@@ -226,6 +268,12 @@ python scripts/04_generate_scenarios.py all --method lhs -n 8 --seed 0 --out sce
 python scripts/04_run_scenarios.py scenarios/generated/demo --out data/scn/demo
 ```
 
+```bash
+# control videos for a captured sequence (no simulator needed)
+python scripts/05_export_controls.py data/scn/demo/pedestrian_crossing_0000
+python scripts/05_inspect_controls.py data/controls/pedestrian_crossing_0000
+```
+
 Each capture reloads the map and must run as its own process. A 200-frame sequence at 1280×720 takes about 70 s and 480 MB.
 
 ---
@@ -237,7 +285,7 @@ Each capture reloads the map and must run as its own process. A 200-frame sequen
 - [x] Exact ground truth with pedestrians, validated against instance segmentation
 - [x] Reproducible multi-modal capture: strict sensor synchronisation, depth and segmentation output, poses, calibration, weather, seeds
 - [x] Programmatic OpenSCENARIO generation with parameter sweeps, executed in CARLA, with conformance checks
-- [ ] Control videos (depth, segmentation, edges) for conditional video generation
+- [x] Control videos (depth, segmentation, edges) for conditional video generation, with compression-loss and alignment checks
 - [ ] Zero-shot generation with a world foundation model
 - [ ] Label-consistency evaluation: detection AP against simulator labels, object survival by distance, hallucination rate
 

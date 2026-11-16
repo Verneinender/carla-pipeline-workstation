@@ -177,9 +177,11 @@ say "5/7 检查 Hugging Face 访问"
 HF=(uvx "hf>=1.3.5")
 "${HF[@]}" auth whoami >/dev/null || fail "HF_TOKEN 无效（hf auth whoami 失败）"
 echo "HF_TOKEN 有效"
-# 这几个仓库是 gated：要先在网页上点"同意许可"。下载一个很小的 README 来确认已经同意，失败就提示去哪里点。
+# 这几个仓库是 gated：要先在网页上点"同意许可"。下载一个很小的文件来确认已经同意，失败就提示去哪里点。
+# 不能用 README.md 来测：gated 仓库的 README 是公开的，没授权也能下载（在 Colab 上实测，检查误报"已授权"）。
+# .gitattributes 是仓库内容的一部分，受授权保护。
 for repo in nvidia/Cosmos-Transfer2.5-2B nvidia/Cosmos-Predict2.5-2B; do
-    "${HF[@]}" download "$repo" README.md --quiet >/dev/null 2>&1 \
+    "${HF[@]}" download "$repo" .gitattributes --quiet >/dev/null 2>&1 \
         || fail "无法访问 $repo：在 https://huggingface.co/$repo 页面登录并同意 NVIDIA Open Model License 后重试"
 done
 echo "gated 仓库已获授权"

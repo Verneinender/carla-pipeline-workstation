@@ -29,3 +29,5 @@ dependencies:
       - tabulate               # result_writer 打印结果表时用（被 scenario_manager import）
       - simple-watchdog-timer  # scenariomanager/watchdog.py 在 import 时需要
       - scenariogeneration==0.16.7   # 用 Python 生成 .xosc / .xodr；固定版本，因为它的默认输出版本和 API 会随版本变化
+      # ---- 步骤 5：控制视频（给 Cosmos Transfer 一类条件视频生成模型）----
+      - imageio-ffmpeg        # 自带静态编译的 ffmpeg 可执行文件（含 libx264），本机不必另装 ffmpeg；只依赖 setuptools，不碰 numpy/opencv 的固定版本

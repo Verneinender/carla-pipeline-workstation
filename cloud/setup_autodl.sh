@@ -28,7 +28,8 @@ set -euo pipefail
 # ---------------------------------------------------------------------------
 # 系统盘只有 30 GB，而 Python 环境（PyTorch + CUDA 库）十几 GB、权重约 40 GB，
 # 放在默认位置（~/.cache、~/.local）会把系统盘写满，所以缓存、仓库、.venv 全部放到 /root/autodl-tmp。
-DATA=/root/autodl-tmp
+# DATA_DIR 可覆盖：在 Colab 上没有 /root/autodl-tmp，用 DATA_DIR=/content/cosmos_data 指到运行时的本地盘。
+DATA=${DATA_DIR:-/root/autodl-tmp}
 WORK="$DATA/cosmos"
 REPO="$WORK/cosmos-transfer2.5"
 ENV_FILE="$WORK/cosmos_env.sh"

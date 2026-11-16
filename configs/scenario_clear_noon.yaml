@@ -1,0 +1,31 @@
+# 场景采集的基准配置：晴天正午，720p，交通由 OpenSCENARIO（.xosc）决定。
+# 用法：python scripts/03_capture.py configs/scenario_clear_noon.yaml --xosc <场景.xosc> --out data/scn/<名字>
+#
+# 与 clear_noon.yaml 的区别：
+#   - scenario.xosc 非空时，自车和其他实体都由 .xosc 生成，traffic.* / ego.* / warmup_s 不起作用；
+#   - duration_s 是上限：场景的 StopTrigger 先触发就提前结束（再多录 extra_frames_after_end 帧）；
+#   - map 必须与 .xosc 的 LogicFile 一致，否则报错。
+name: scenario_clear_noon
+seed: 0                    # 场景模式下决定 SR 选颜色/蓝图的随机数和 agents 在路口的选择
+map: Town10HD_Opt
+fps: 20                    # 固定步长 = 1/20 = 0.05 秒
+duration_s: 12.0           # 上限 240 帧
+max_label_distance_m: 80.0
+
+camera:
+  width: 1280
+  height: 720
+  fov_deg: 90.0
+  mount: {x: 1.5, z: 2.2}  # 相对自车：前 1.5 m，高 2.2 m
+
+lidar:
+  enabled: true
+  range_m: 80.0
+
+weather:
+  preset: ClearNoon        # 天气只由这里决定，.xosc 里的天气设置被忽略
+
+scenario:
+  xosc: ""                 # 留空，由命令行 --xosc 给出（相对路径相对于当前工作目录）
+  extra_frames_after_end: 0
+  background_traffic: false   # 第一版只支持 false

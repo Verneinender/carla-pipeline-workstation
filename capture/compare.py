@@ -95,6 +95,7 @@ def compare_sequences(a: SequenceReader, b: SequenceReader, max_frames: Optional
     n = min(len(a), len(b)) if max_frames is None else min(len(a), len(b), max_frames)
     ego_diff, center_diff, visible_diff, paired = [], [], [], 0
     same_objects = True
+    same_status = True
     rgb_rows: List[Dict[str, float]] = []
     depth_share, semantic_same, track_same = [], [], []
     depth_by_tag: Counter = Counter()
@@ -107,6 +108,8 @@ def compare_sequences(a: SequenceReader, b: SequenceReader, max_frames: Optional
                                              - np.array(fb.record["ego_world"])[:3, 3])))
         ld = label_difference(fa.labels, fb.labels)
         same_objects &= ld["same_objects"]
+        # 场景模式下行为树状态也应逐帧相同（同一时刻结束）；随机交通 / 版本 1 的数据两边都是 None
+        same_status &= fa.record.get("scenario_status") == fb.record.get("scenario_status")
         paired += ld["paired"]
         center_diff.append(ld["max_center_diff_m"])
         visible_diff.append(ld["max_visible_px_diff"])
@@ -128,6 +131,7 @@ def compare_sequences(a: SequenceReader, b: SequenceReader, max_frames: Optional
             max_object_center_diff_m=max_center,
             same_objects_every_frame=bool(same_objects),
             object_pairs_compared=int(paired),
+            same_scenario_status_every_frame=bool(same_status),
             # 1e-4 m = 0.1 mm：远小于任何有意义的位置差，只用来容忍浮点数存取时的舍入。
             # 必须配上了目标才算数，否则"最大差为 0"只是因为没有东西可比。
             identical=bool(same_objects and paired > 0 and max_ego < 1e-4 and max_center < 1e-4),

@@ -42,6 +42,7 @@ def main() -> None:
     print(f"  自车位置最大差      {state['max_ego_position_diff_m']:.6f} m")
     print(f"  目标中心最大差      {state['max_object_center_diff_m']:.6f} m（共配对 {state['object_pairs_compared']} 次）")
     print(f"  每帧的目标集合相同  {'是' if state['same_objects_every_frame'] else '否'}")
+    print(f"  每帧的场景状态相同  {'是' if state['same_scenario_status_every_frame'] else '否'}")
     print(f"  结论                {'一致' if state['identical'] else '不一致'}\n")
 
     print("真值")

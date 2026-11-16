@@ -1,7 +1,12 @@
 # 数据格式
 
 本文说明 `scripts/03_capture.py` 生成的数据长什么样、每个数值是什么含义、用的是哪个坐标系。
-读写代码在 `capture/dataset.py`，格式版本号是 `1`。
+读写代码在 `capture/dataset.py`，格式版本号是 `2`（与版本 1 的差别见文末"版本历史"）。
+
+数据有两种交通来源，格式相同：
+
+- **随机交通**：Traffic Manager 控制的车辆和 AI 行人，由配置的 `seed` 决定。
+- **场景**：OpenSCENARIO（`.xosc`）脚本化场景，由 ScenarioRunner 的行为树控制（配置的 `scenario.xosc` 非空时）。
 
 ## 目录结构
 
@@ -43,7 +48,7 @@ RGB 图上 `(u, v)` 处的物体，深度是深度图的 `(u, v)`，编号是实
 
 | 字段 | 含义 |
 |---|---|
-| `format_version` | 格式版本，目前是 1 |
+| `format_version` | 格式版本，目前是 2 |
 | `name`、`created`、`code_commit` | 配置里的名字、生成时间（UTC）、生成这段数据的代码提交号 |
 | `config` | 完整的采集配置。用它重新运行可以得到相同的交通 |
 | `carla` | 客户端和服务器的版本 |
@@ -54,16 +59,60 @@ RGB 图上 `(u, v)` 处的物体，深度是深度图的 `(u, v)`，编号是实
 | `camera.sensor_to_ego` | 相机 → 自车的 4×4 矩阵（CARLA 坐标） |
 | `lidar.sensor_to_ego` | LiDAR → 自车的 4×4 矩阵（CARLA 坐标） |
 | `categories` | 类别表，`category_id` 是这个列表的下标 |
-| `actors` | 每个交通参与者的 `track_id`、本次运行的 `actor_id`、蓝图名 |
+| `actors` | 每个交通参与者的 `track_id`、本次运行的 `actor_id`、蓝图名 `type_id`、场景实体名 `role`（随机交通为 `null`） |
 | `spawned` | 实际生成的车辆数、行人数，被隐藏的静态车辆数 |
-| `frames` | 帧数 |
-| `stats` | 各类别的可见标注数；未标注像素的统计 |
+| `frames` | 实际保存的帧数。场景提前结束时少于 `duration_s × fps` |
+| `scenario` | 场景信息，见下表；随机交通为 `null` |
+| `stats` | 各类别的可见标注数；未标注像素的统计；`image_quality`：RGB 渲染损坏检测（见下） |
+
+### scenario（场景模式）
+
+| 字段 | 含义 |
+|---|---|
+| `xosc` | `.xosc` 的文件名（不含目录） |
+| `xosc_sha256` | `.xosc` 文件内容的 SHA-256。文件名可能被复用，哈希才能确定用的是哪一份 |
+| `name`、`params` | 来自与 `.xosc` 同名的 `.json` 旁注文件（场景生成器写的）；没有旁注文件时为 `null` |
+| `site` | 场景选址：`road_id`、`lane_id`、`start_s_m`、`map_name`，同样来自旁注文件；没有时为 `null` |
+| `entities` | 每个场景实体的 `role`（`.xosc` 里 ScenarioObject 的 name）、`track_id`、`actor_id`、`type_id`，按 `track_id` 排序 |
+| `end_frame` | 场景结束（行为树不再是 RUNNING）的第一帧的帧号；到 `duration_s` 上限仍未结束时为 `null` |
+| `end_reason` | `scenario_finished`（场景自己结束）或 `duration_limit`（被时长上限截断） |
+
+场景模式的几条规则：
+
+- 不预热：场景建好即开始。第 0 帧对应场景时间一个步长（0.05 秒），即场景时间 = `time_s + fixed_delta_s`。
+- 场景结束后再录 `config.scenario.extra_frames_after_end` 帧，然后停止。所以 `frames = end_frame + 1 + extra_frames_after_end`（不超过上限）。
+- `end_frame` 是行为树根节点报告结束的帧，比触发条件首次成立晚一两帧（SR 的停止信号要在树里逐层传递）。实测：
+  Act 的 StopTrigger"场景时间 > 6.0 秒" → `end_frame` 121（场景时间 6.10 秒）；
+  Storyboard 的 StopTrigger"> 9.0 秒" → `end_frame` 182（9.15 秒）。
+  另外，Story 里所有事件都执行完时场景也会结束，可能早于 StopTrigger（例如行人横穿场景在 3.35 秒结束）。
+- 天气只由配置决定，`.xosc` 里的天气设置被忽略（路面摩擦照常生效）；`weather` 字段就是实际生效的天气。
+
+### stats.image_quality（RGB 渲染损坏检测）
+
+采集时对每帧 RGB 做的检查（`capture/quality.py`），用来发现服务器偶发的渲染故障。
+实测：GPU 满载时，曾有一段采集从第 30 帧起 RGB 出现大片品红泛色和过曝，而状态、深度、实例分割完全正常；原样重采就消失了。
+
+| 字段 | 含义 |
+|---|---|
+| `corrupted_frames` | 疑似损坏的帧号列表 |
+| `corrupted_ranges` | 同上，压缩成闭区间 `[[首帧, 末帧], …]` |
+| `max_corruption_share` | 全段最大的"品红方向"像素比例：`min(R, B) − G ≥ 40` 的像素占比 |
+| `max_frame_jump` | 全段最大的相邻帧 RGB 平均绝对差（0–255） |
+| `thresholds` | 判定用的阈值：品红比例 > 0.02，或相邻帧差 > 40 |
+
+阈值的依据（31 段干净数据，含大雨、夜间、14 段场景）：品红比例干净数据最大 0.41%，损坏帧最小 17.9%；
+相邻帧差干净数据最大 20.4，损坏开始那一帧 58.7（之后的损坏帧之间变化不大，只靠品红比例判定）。
+
+- 这是可选统计：本字段加入之前采集的数据没有它，读取时不会出错（`meta["stats"].get("image_quality")` 为 `None`）。
+  加入它没有改变任何已有字段，格式版本仍是 2。
+- 发现疑似损坏时，采集只打印警告、不中止；数据照常保存，是否重采由使用者决定。
+- 对已有数据可以用 `scripts/03_check_images.py <目录…>` 从 PNG 重新扫描。
 
 ### 两种目标编号
 
 | | `actor_id`（labels 里叫 `id`） | `track_id` |
 |---|---|---|
-| 来源 | CARLA 服务器分配 | 按生成顺序：自车 0，车辆从 1 开始，行人接在后面 |
+| 来源 | CARLA 服务器分配 | 随机交通：按生成顺序，自车 0，车辆从 1 开始，行人接在后面。场景：自车 0，其余实体按 `.xosc` 里 Entities 的声明顺序 1、2 …… |
 | 同一种子的两次采集里 | **不同**（服务器里一直累加） | **相同** |
 | 用途 | 解码本次运行的实例图 | 跨运行、跨天气对应同一个目标 |
 
@@ -124,6 +173,7 @@ RGB 图上 `(u, v)` 处的物体，深度是深度图的 `(u, v)`，编号是实
 | `ego_world` | 自车 → 世界，4×4（CARLA 坐标） |
 | `camera_world` | 相机 → 世界，4×4（CARLA 坐标） |
 | `lidar_world` | LiDAR → 世界，4×4（CARLA 坐标） |
+| `scenario_status` | 场景行为树在本帧之后的状态：`RUNNING`、`SUCCESS`、`FAILURE`；随机交通为 `null`。场景结束后的帧保持结束时的状态 |
 | `labels` | 目标列表，按距离由近到远 |
 
 `labels` 里每个目标：
@@ -132,6 +182,7 @@ RGB 图上 `(u, v)` 处的物体，深度是深度图的 `(u, v)`，编号是实
 |---|---|
 | `id` | 本次运行的 actor id |
 | `track_id` | 跨运行稳定的编号 |
+| `role` | 场景实体名（例如 `lead`、`walker`）；随机交通为 `null` |
 | `category`、`category_id` | 类别名与编号：car、truck、bus、motorcycle、bicycle、pedestrian |
 | `type_id` | CARLA 蓝图名，例如 `vehicle.audi.tt` |
 | `box3d.center` | 3D 框中心 `[x, y, z]`（米），**右手自车坐标** |
@@ -154,6 +205,12 @@ RGB 图上 `(u, v)` 处的物体，深度是深度图的 `(u, v)`，编号是实
 - 2D 检测的参照框应该用 `bbox_visible`。`bbox_amodal` 对细长目标偏松：行人的可见框宽度约为完整框的 62%。
 - 行人的 3D 框按每帧的骨骼位置计算，尺寸随姿态变化。车辆的 3D 框尺寸固定。
 - 两轮车的框包含骑手。
+
+### 场景模式下的 track_id
+
+场景里的 actor 由 ScenarioRunner 用批量命令生成，返回的顺序没有保证，所以不能按"第几个生成"编号。
+规则是：`.xosc` 里 Property `type=ego_vehicle` 的车（通常叫 `hero`）为 0，其余 ScenarioObject 按文件里的声明顺序为 1、2 ……；
+CARLA actor 与实体通过 actor 的 `role_name` 属性（等于实体名）对应。同一个 `.xosc` 的任何两次采集里，同一个实体的 `track_id` 相同。
 
 ## 读取示例
 
@@ -195,5 +252,17 @@ for obj in frame.labels:
 | 深度相差超过 1 厘米的像素 | 1.12% | 3.10% | 0.05% |
 | RGB 平均绝对差（0–255） | 0.46 | 35.5 | 111.7 |
 
+场景模式同样满足可复现：同一个 `.xosc`、同一个 `seed` 的两次采集，状态层完全一致，天气不影响场景。
+
 图像不是逐比特可复现的。深度的差异像素里 82%–88% 是植被：树随风摆动，而风的动画不受仿真时间控制。
 风力越大差异越多（大雨预设的风力是 100）。RGB 在同配置下的微小差异来自抗锯齿和同样的植被摆动。
+
+## 版本历史
+
+| 版本 | 变化 |
+|---|---|
+| 1 | 初版（只有随机交通） |
+| 2 | 新增场景模式：`meta.json` 加 `scenario`、`actors[*].role`；每帧加 `scenario_status`、`labels[*].role`；`frames` 改为实际保存的帧数 |
+
+`SequenceReader` 能读版本 1 和 2。读版本 1 时，缺少的 `scenario`、`role`、`scenario_status` 一律补成 `null`（`None`），
+下游代码只需面对一种形状；`reader.format_version` 保留文件里的原始版本号。

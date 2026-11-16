@@ -80,6 +80,28 @@ class WeatherConfig:
 
 
 @dataclass
+class ScenarioConfig:
+    """可选的 OpenSCENARIO 场景。xosc 为空字符串时不用场景，走原来的随机交通。
+
+    有场景时的规则（实现在 recorder.py / scenario.py）：
+      - 交通完全由 .xosc 决定：自车和其他实体都由场景生成，traffic.* 和 ego.* 不起作用。
+      - 地图以 .xosc 的 LogicFile 为准；与配置的 map 不一致时报错（不会悄悄换图）。
+      - 不做预热：场景建好即开始，第 0 帧对应场景时间一个步长。warmup_s 不起作用。
+      - duration_s 是上限：场景提前结束就提前停，再多录 extra_frames_after_end 帧。
+      - 天气仍由 weather 决定，.xosc 里的天气设置被忽略。
+
+    xosc 的相对路径相对于"当前工作目录"解析（与命令行的 --out 一致），不是相对于配置文件所在目录。
+    """
+    xosc: str = ""                      # .xosc 文件路径；空字符串 = 不用场景
+    extra_frames_after_end: int = 0     # 场景结束后再录多少帧（帧，不是秒）
+    background_traffic: bool = False    # 是否叠加 Traffic Manager 的随机背景交通（第一版尚未支持）
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.xosc)
+
+
+@dataclass
 class CaptureConfig:
     name: str = "capture"             # 这段数据的名字，只用于标识
     seed: int = 0                     # 决定交通的全部随机性：出生点、车型、行人、Traffic Manager
@@ -95,6 +117,7 @@ class CaptureConfig:
     camera: CameraConfig = field(default_factory=CameraConfig)
     lidar: LidarConfig = field(default_factory=LidarConfig)
     weather: WeatherConfig = field(default_factory=WeatherConfig)
+    scenario: ScenarioConfig = field(default_factory=ScenarioConfig)
 
     # ---- 由上面的字段推出来的量 ------------------------------------------
     @property
@@ -104,7 +127,7 @@ class CaptureConfig:
 
     @property
     def num_frames(self) -> int:
-        """要保存的帧数。"""
+        """要保存的帧数。场景模式下是上限：场景提前结束时实际保存的帧数会少于它。"""
         return int(round(self.duration_s * self.fps))
 
     @property
@@ -134,6 +157,12 @@ class CaptureConfig:
             problems.append("lidar.range_m 必须为正")
         if self.max_label_distance_m <= 0:
             problems.append("max_label_distance_m 必须为正")
+        if self.scenario.extra_frames_after_end < 0:
+            problems.append("scenario.extra_frames_after_end 不能为负")
+        if self.scenario.background_traffic:
+            # 叠加背景交通要回答几个还没定的问题：背景车的 track_id 接在场景实体后面怎么编、
+            # Traffic Manager 的车会不会挡住场景里的触发条件 …… 所以先明确报错，而不是半支持。
+            problems.append("scenario.background_traffic=true 尚未支持（第一版场景模式只有 .xosc 里声明的实体）")
         if problems:
             raise ConfigError("配置不合法：" + "；".join(problems))
 

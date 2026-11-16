@@ -38,7 +38,13 @@ import numpy as np
 from .classes import DYNAMIC_TAGS
 from .decode import decode_depth, decode_instance
 
-FORMAT_VERSION = 1
+# 格式版本。2 相对 1 新增了场景相关字段（见 docs/DATA_FORMAT.md 的"版本历史"）：
+#   meta.json：scenario；actors[*].role
+#   labels/NNNNNN.json：scenario_status；labels[*].role
+# 写入总是用最新版本；读取兼容所有列出的旧版本，旧数据里缺的字段按 None 补齐，
+# 这样下游代码只需面对一种形状，不必到处判断版本。
+FORMAT_VERSION = 2
+READABLE_VERSIONS = (1, 2)
 MODALITIES = ("rgb", "depth", "instance", "lidar", "labels")
 # PNG 压缩级别 0–9。级别只影响文件大小和写入速度，不影响内容（PNG 永远无损）。
 # 取 1：写得快，文件比级别 9 大一些，对采集速度更友好。
@@ -106,6 +112,26 @@ class SequenceWriter:
             json.dump(record, f, ensure_ascii=False)
 
 
+def upgrade_meta(meta: Dict[str, Any]) -> Dict[str, Any]:
+    """把旧版本的 meta 补成最新的形状（就地修改并返回）。版本 1 没有场景，缺的字段一律为 None。
+
+    只补缺失的键，不改已有的值，所以对最新版本的数据调用也是安全的（什么都不变）。
+    meta["format_version"] 保持文件里的原值，读的人仍然能知道数据原本是哪个版本。
+    """
+    meta.setdefault("scenario", None)
+    for actor in meta.get("actors", []):
+        actor.setdefault("role", None)
+    return meta
+
+
+def upgrade_record(record: Dict[str, Any]) -> Dict[str, Any]:
+    """把旧版本的一帧记录补成最新的形状（就地修改并返回）。"""
+    record.setdefault("scenario_status", None)
+    for label in record.get("labels", []):
+        label.setdefault("role", None)
+    return record
+
+
 class SequenceReader:
     """读取一段采集。"""
 
@@ -113,8 +139,13 @@ class SequenceReader:
         self.root = root
         with open(os.path.join(root, "meta.json"), encoding="utf-8") as f:
             self.meta: Dict[str, Any] = json.load(f)
-        if self.meta.get("format_version") != FORMAT_VERSION:
-            raise ValueError(f"{root} 的格式版本是 {self.meta.get('format_version')}，本代码只认识 {FORMAT_VERSION}")
+        self.format_version = self.meta.get("format_version")
+        if self.format_version not in READABLE_VERSIONS:
+            raise ValueError(f"{root} 的格式版本是 {self.format_version}，本代码只认识 {READABLE_VERSIONS}")
+        # 只对旧版本补字段：版本 2 的文件本来就该有这些字段，不替它掩盖写入端的遗漏
+        self._needs_upgrade = self.format_version < FORMAT_VERSION
+        if self._needs_upgrade:
+            upgrade_meta(self.meta)
         names = sorted(n[:-5] for n in os.listdir(os.path.join(root, "labels")) if n.endswith(".json"))
         self.indices = [int(n) for n in names]
 
@@ -146,7 +177,8 @@ class SequenceReader:
     def load_record(self, index: int) -> Dict[str, Any]:
         """只读位姿和真值（不读图像），比 load_frame 快得多，统计时用。"""
         with open(self.path("labels", index), encoding="utf-8") as f:
-            return json.load(f)
+            record = json.load(f)
+        return upgrade_record(record) if self._needs_upgrade else record
 
     def load_raw(self, modality: str, index: int) -> np.ndarray:
         """读某种图像模态的原始 3 通道数组（未解码）。比较两段数据是否逐比特相同时用。"""

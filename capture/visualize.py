@@ -40,7 +40,9 @@ def draw_labels(bgr: np.ndarray, labels: List[Dict], camera_world: np.ndarray, e
         if d["bbox_visible"] is not None:
             x1, y1, x2, y2 = (int(v) for v in d["bbox_visible"])
             cv2.rectangle(img, (x1, y1), (x2, y2), (255, 255, 255), 1)
-            cv2.putText(img, f'{d["category"]} {d["distance"]:.0f}m', (x1, max(10, y1 - 3)),
+            # 场景模式下标出实体名（例如 walker / lead），方便核对"标注对上了哪个场景实体"
+            role = f' [{d["role"]}]' if d.get("role") else ""
+            cv2.putText(img, f'{d["category"]}{role} {d["distance"]:.0f}m', (x1, max(10, y1 - 3)),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.4, color, 1, cv2.LINE_AA)
     return img
 

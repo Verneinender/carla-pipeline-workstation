@@ -14,6 +14,11 @@
 scripts/03_compare_runs.py 度量。
 
 本文件是与 CARLA 打交道的部分，需要运行中的服务器。纯计算都在 labels.py / geometry.py 里。
+
+两种交通来源（由配置的 scenario.xosc 是否为空决定）：
+  随机交通：Traffic Manager 控制的车辆和 AI 行人，由 seed 决定（原来的路径，行为不变）。
+  场景：    OpenSCENARIO（.xosc）脚本化场景，由 ScenarioRunner 的行为树控制（见 scenario.py）。
+两条路径共用世界搭建、传感器、真值计算和写盘，只在"谁生成并控制交通"上不同。
 """
 from __future__ import annotations
 
@@ -35,6 +40,7 @@ from .config import CaptureConfig, Mount
 from .dataset import SequenceWriter
 from .decode import decode_instance
 from .labels import apply_motion_velocity, build_labels, collect_actor_states, label_completeness
+from .quality import QualityTracker, check_frame
 from .visualize import draw_labels
 from .weather import make_weather, weather_to_dict
 
@@ -230,32 +236,78 @@ def _lidar_arrays(measurement) -> Dict[str, np.ndarray]:
 # --------------------------------------------------------------------------
 # 主流程
 # --------------------------------------------------------------------------
+def _scenario_meta(session, xosc_path: str) -> Dict[str, Any]:
+    """meta.json 里的 scenario 字段（end_frame / end_reason 在采集结束后补上）。"""
+    from .scenario import load_sidecar, sha256_file
+    sidecar = load_sidecar(xosc_path) or {}
+    return dict(
+        xosc=os.path.basename(xosc_path),
+        xosc_sha256=sha256_file(xosc_path),
+        # name / params 来自场景生成器写的同名 .json 旁注文件；手写的 .xosc 没有旁注，就是 None
+        name=sidecar.get("name"),
+        params=sidecar.get("params"),
+        # 选址（道路、车道、起点 s）：一致性检查要用它来预测事件时刻；换了道路的数据必须自己带着选址
+        site=sidecar.get("site"),
+        entities=[dict(role=role, track_id=session.track_ids_by_role[role], actor_id=a.id, type_id=a.type_id)
+                  for role, a in session.entities],
+        end_frame=None,
+        end_reason=None,
+    )
+
+
 def run_capture(cfg: CaptureConfig, out_dir: str, host: str = "127.0.0.1", port: int = 2000,
                 tm_port: int = 8000, log=print) -> Dict[str, Any]:
     """执行一次采集，返回写进 meta.json 的汇总信息。"""
     cfg.validate()
+    session = None                                         # 场景模式下的 ScenarioSession
+    xosc_path = None
+    if cfg.scenario.enabled:
+        # 场景模式的准备工作都放在连接服务器之前：.xosc 有问题、地图不一致、SR 没装，
+        # 都在动服务器之前报出来，不会留下一个加载到一半的世界。
+        from .scenario import ScenarioSession, check_map, seed_random_sources
+        xosc_path = os.path.abspath(cfg.scenario.xosc)    # 相对路径相对于当前工作目录
+        session = ScenarioSession(xosc_path)               # 只解析文件（纯 Python），还不碰服务器
+        check_map(cfg.map, session.summary.map_name)
+        seed_random_sources(cfg.seed)                      # 第 1 步：固定 SR 和 agents 用的随机源
+        if session.summary.init_environment_actions:
+            log("注意：.xosc 的 Init 里有 EnvironmentAction；其中的天气被忽略（天气由配置决定），路面摩擦照常生效")
     rng = random.Random(cfg.seed)
     client = carla.Client(host, port)
     client.set_timeout(60.0)                               # 加载地图可能要十几秒
 
-    world, traffic_manager = setup_world(client, cfg, tm_port)
+    world, traffic_manager = setup_world(client, cfg, tm_port)   # 第 2 步（场景模式）：世界由我们搭
     k = geo.intrinsics(cfg.camera.width, cfg.camera.height, cfg.camera.fov_deg)
     writer = SequenceWriter(out_dir, with_lidar=cfg.lidar.enabled)
     rig: Optional[SensorRig] = None
     ego, vehicles, walkers, controllers, hidden = None, [], [], [], set()
+    roles: Dict[int, Optional[str]] = {}                   # actor id → 场景实体名（随机交通模式下为空）
     preview = None
     try:
         if cfg.hide_static_vehicles:
             hidden = hide_static_vehicles(world)
-        ego, vehicles, walkers, controllers = spawn_traffic(world, cfg, traffic_manager, tm_port, rng)
-        rig = SensorRig(world, ego, cfg)
-        # track_id：跨运行稳定的目标编号，按生成顺序给：自车是 0，车辆从 1 开始，行人接在车辆后面。
-        # 为什么不直接用 CARLA 的 actor id：服务器里的 actor id 一直累加，重新加载地图也不归零，
-        # 所以同一个种子的两次采集里，同一辆车的 actor id 并不相同（实测一次是 1184，下一次是 1332）。
-        # 而生成顺序由种子决定，是确定的。有了 track_id，才能把晴天和雨天里的同一辆车对应起来。
-        track_ids = {actor.id: i for i, actor in enumerate([ego] + vehicles + walkers)}
+        if session is None:
+            ego, vehicles, walkers, controllers = spawn_traffic(world, cfg, traffic_manager, tm_port, rng)
+            rig = SensorRig(world, ego, cfg)
+            # track_id：跨运行稳定的目标编号，按生成顺序给：自车是 0，车辆从 1 开始，行人接在车辆后面。
+            # 为什么不直接用 CARLA 的 actor id：服务器里的 actor id 一直累加，重新加载地图也不归零，
+            # 所以同一个种子的两次采集里，同一辆车的 actor id 并不相同（实测一次是 1184，下一次是 1332）。
+            # 而生成顺序由种子决定，是确定的。有了 track_id，才能把晴天和雨天里的同一辆车对应起来。
+            track_ids = {actor.id: i for i, actor in enumerate([ego] + vehicles + walkers)}
+            all_actors = [ego] + vehicles + walkers
+        else:
+            # 第 3–6 步：SR 解析 .xosc、生成自车和其余实体、建行为树
+            ego = session.start(client, world, tm_port)
+            rig = SensorRig(world, ego, cfg)
+            # 场景模式的 track_id：自车 0，其余按 .xosc 里 Entities 的声明顺序 1、2 ……
+            # （见 scenario.assign_track_ids）。actor 和实体名靠 role_name 属性对应。
+            track_ids = {a.id: session.track_ids_by_role[role] for role, a in session.entities}
+            roles = {a.id: role for role, a in session.entities}
+            all_actors = [a for _, a in session.entities]
+            vehicles = [a for a in all_actors if a.id != ego.id and a.type_id.startswith("vehicle.")]
+            walkers = [a for a in all_actors if a.type_id.startswith("walker.")]
         log(f"地图 {world.get_map().name}｜天气 {cfg.weather.preset}｜车辆 {len(vehicles)}｜行人 {len(walkers)}｜"
-            f"隐藏静态车辆 {len(hidden)}")
+            f"隐藏静态车辆 {len(hidden)}" + ("" if session is None else
+                                          f"｜场景 {os.path.basename(xosc_path)}：{list(roles.values())}"))
 
         meta: Dict[str, Any] = dict(
             name=cfg.name,
@@ -271,15 +323,19 @@ def run_capture(cfg: CaptureConfig, out_dir: str, host: str = "127.0.0.1", port:
             lidar=dict(enabled=cfg.lidar.enabled, sensor_to_ego=mount_to_matrix(cfg.lidar.mount).tolist()),
             categories=list(CATEGORIES),
             spawned=dict(vehicles=len(vehicles), walkers=len(walkers), static_vehicles_hidden=len(hidden)),
-            actors=[dict(track_id=track_ids[a.id], actor_id=a.id, type_id=a.type_id)
-                    for a in [ego] + vehicles + walkers],
+            actors=[dict(track_id=track_ids[a.id], actor_id=a.id, type_id=a.type_id, role=roles.get(a.id))
+                    for a in all_actors],
+            # 随机交通模式下为 None；场景模式下记录用的是哪个 .xosc（文件名 + 内容哈希）、实体与 track_id 的对应
+            scenario=None if session is None else _scenario_meta(session, xosc_path),
         )
         writer.write_meta(meta)                            # 先写一份：即使中途出错，已有的帧也读得出来
 
         # ---- 预热 ---------------------------------------------------------
         # 车辆生成时悬在地面上方一点，需要几帧落地；Traffic Manager 也需要时间让车起步。
+        # 场景模式不预热：场景的时间线（"第 3 秒刹车"）从建好那一刻算起，预热会把开头吃掉。
+        # 只 tick 一次让刚生成的传感器就位，这一步不计入场景时间（场景时钟在 begin() 才归零）。
         previous_positions: Dict[int, np.ndarray] = {}
-        for _ in range(cfg.warmup_frames):
+        for _ in range(cfg.warmup_frames if session is None else 1):
             world.tick()
         # 预热的最后记一次位置，这样正式的第 0 帧就能算出速度
         snapshot = world.get_snapshot()
@@ -291,11 +347,19 @@ def run_capture(cfg: CaptureConfig, out_dir: str, host: str = "127.0.0.1", port:
             preview = cv2.VideoWriter(os.path.join(out_dir, "preview.mp4"), cv2.VideoWriter_fourcc(*"mp4v"),
                                       cfg.fps, (cfg.camera.width, cfg.camera.height))
 
-        known_ids = [a.id for a in vehicles + walkers]
+        known_ids = [a.id for a in all_actors if a.id != ego.id]
         visible_by_category: Counter = Counter()
         pixels: Counter = Counter()
+        frames_saved = 0
+        # 渲染损坏检测（capture/quality.py）：只读 RGB、只做统计，不影响任何已有数据
+        quality = QualityTracker()
+        previous_rgb: Optional[np.ndarray] = None
+        end_frame: Optional[int] = None                    # 场景结束（行为树不再是 RUNNING）的帧号
+        if session is not None:
+            session.begin()                                # 第 7 步：场景时钟归零，下一次 tick 后 = 一个步长
 
         # ---- 采集 ---------------------------------------------------------
+        # num_frames 是上限。场景模式下场景提前结束时，再录 extra_frames_after_end 帧就停。
         for index in range(cfg.num_frames):
             sim_frame = world.tick()                       # 仿真前进一步，返回这一步的帧号
             snapshot = world.get_snapshot()
@@ -318,7 +382,28 @@ def run_capture(cfg: CaptureConfig, out_dir: str, host: str = "127.0.0.1", port:
                                   lidar_obj_idx=None if lidar is None else lidar["actor_id"],
                                   max_distance_m=cfg.max_label_distance_m)
             for label in labels:
+                if label["id"] not in track_ids:
+                    # 不应发生：随机交通模式下所有 actor 都是我们生成的；场景模式下只有 .xosc 声明的实体
+                    raise RuntimeError(f"出现了一个不在已知 actor 列表里的目标：{label['type_id']}（id {label['id']}）")
                 label["track_id"] = track_ids[label["id"]]   # id 是本次运行的 actor id，track_id 跨运行稳定
+                label["role"] = roles.get(label["id"])       # 场景实体名；随机交通模式下为 None
+
+            # ---- 场景：推进行为树（第 8 步的后半） ----
+            # 放在"这一帧的数据全部读完之后"调用，原因：
+            #   - 本帧的图像、快照、行人骨骼都是 world.tick() 那一刻的状态；行为树在 tick_once 里
+            #     可能 set_transform（Init 的 TeleportAction）或改控制量。控制量下一次 tick 才生效，
+            #     但 set_transform 是立即的，而行人骨骼（get_bones）是实时查询而非快照，
+            #     先推进行为树就可能让骨骼和快照来自不同的状态。读完再推进就排除了这种可能。
+            #   - 对场景本身没有影响：我们的读取都是只读的，SR 看到的仍是 tick 之后的同一个状态，
+            #     它发出的命令也照样在下一次 world.tick() 生效——与可行性实验的顺序等价。
+            # 记录的 scenario_status 因此是"按本帧状态判断之后"的结果：第一次不是 RUNNING 的那一帧，
+            # 就是 StopTrigger 条件在本帧状态上成立的那一帧。
+            scenario_status = None
+            if session is not None:
+                scenario_status = session.tick(snapshot)
+                if end_frame is None and scenario_status != "RUNNING":
+                    end_frame = index
+                    log(f"  场景在第 {index} 帧结束（场景时间 {session.scenario_time_s:.2f} 秒，状态 {scenario_status}）")
 
             record = dict(
                 frame=index,
@@ -327,9 +412,14 @@ def run_capture(cfg: CaptureConfig, out_dir: str, host: str = "127.0.0.1", port:
                 ego_world=ego_world.tolist(),
                 camera_world=camera_world.tolist(),
                 lidar_world=None if "lidar" not in data else np.array(data["lidar"].transform.get_matrix()).tolist(),
+                scenario_status=scenario_status,           # 行为树状态：RUNNING / SUCCESS / FAILURE；随机交通为 None
                 labels=labels,
             )
             writer.write_frame(index, rgb, depth, instance, record, lidar)
+            frames_saved = index + 1
+            # 复制一份：rgb 是 CARLA 图像缓冲区上的视图，下一帧要拿它算"与前一帧的差"
+            quality.add(index, check_frame(rgb[..., :3], previous_rgb))
+            previous_rgb = rgb[..., :3].copy()
 
             pixels.update(label_completeness(labels, tag_img, id_img, ego.id, known_actor_ids=known_ids))
             visible_by_category.update(d["category"] for d in labels if d["visible_px"])
@@ -337,34 +427,64 @@ def run_capture(cfg: CaptureConfig, out_dir: str, host: str = "127.0.0.1", port:
                 preview.write(draw_labels(rgb, labels, camera_world, ego_world, k))
             if (index + 1) % 50 == 0:
                 log(f"  已保存 {index + 1} / {cfg.num_frames} 帧")
+            if end_frame is not None and index >= end_frame + cfg.scenario.extra_frames_after_end:
+                break
 
         dynamic_px = max(1, pixels["labeled"] + pixels["ego"] + pixels["unlabeled"])
-        meta["frames"] = cfg.num_frames
+        meta["frames"] = frames_saved                      # 实际保存的帧数（场景提前结束时少于 num_frames）
+        if session is not None:
+            meta["scenario"]["end_frame"] = end_frame
+            meta["scenario"]["end_reason"] = "scenario_finished" if end_frame is not None else "duration_limit"
         meta["stats"] = dict(
             visible_labels_by_category={c: visible_by_category.get(c, 0) for c in CATEGORIES},
             dynamic_pixels=dict(pixels),
             unlabeled_out_of_range_fraction=pixels["unlabeled_out_of_range"] / dynamic_px,
             unlabeled_non_actor_fraction=pixels["unlabeled_non_actor"] / dynamic_px,
+            image_quality=quality.summary(),               # 新增的可选统计；旧数据没有这个键
         )
         writer.write_meta(meta)
+        if quality.corrupted_frames:
+            # 只警告不报错：数据照常保存，由使用者决定是否重采（实测这类渲染故障原样重采就会消失）
+            iq = meta["stats"]["image_quality"]
+            log("!" * 72)
+            log(f"!! 警告：{len(iq['corrupted_frames'])} 帧 RGB 疑似渲染损坏，帧号区间 {iq['corrupted_ranges']}")
+            log(f"!! 最大品红像素比例 {100 * iq['max_corruption_share']:.2f}%，最大相邻帧差 {iq['max_frame_jump']:.1f}")
+            log("!! 状态、深度、实例分割不受影响；建议用 scripts/03_check_images.py 复查，必要时重采")
+            log("!" * 72)
+        if session is not None:
+            # 天气守卫：我们让 SR 根本不生成改天气的节点（scenario._config_weather_open_scenario_class），
+            # 这里再核对一次结束时的天气与开头写进 meta 的一致。不一致说明数据的外观与 meta 不符，必须报错
+            # （meta 已经写好，出错时数据仍可查看）。
+            weather_end = weather_to_dict(world.get_weather())
+            if weather_end != meta["weather"]:
+                changed = {k: (meta["weather"][k], v) for k, v in weather_end.items() if meta["weather"].get(k) != v}
+                raise RuntimeError(f"采集过程中天气被改变了：{changed}")
         return meta
     finally:
         # 清理顺序有讲究（步骤 2 里踩过的坑）：
         #   停传感器和行人控制器 → 把车辆从 Traffic Manager 注销 → 批量销毁 → tick 一步让销毁生效
         #   → 最后才退出同步模式。否则 Traffic Manager 的后台线程会去操作已销毁的车，程序在退出时崩溃。
+        # 场景模式：传感器同样先停、先销毁；场景的 actor（含自车）交给 session.close()，
+        #   它负责终止行为树、让 SR 销毁它登记的 actor，再清掉 SR 漏登记的（static.trigger.friction）。
         if preview is not None:
             preview.release()
         sensors = rig.sensors if rig is not None else []
-        all_vehicles = vehicles + ([ego] if ego is not None else [])
         for sensor in sensors:
             sensor.stop()
-        for controller in controllers:
-            controller.stop()
-        for vehicle in all_vehicles:
-            vehicle.set_autopilot(False, tm_port)
-        world.tick()
-        client.apply_batch_sync([carla.command.DestroyActor(a.id) for a in sensors + controllers + walkers + all_vehicles])
-        world.tick()
+        if session is None:
+            all_vehicles = vehicles + ([ego] if ego is not None else [])
+            for controller in controllers:
+                controller.stop()
+            for vehicle in all_vehicles:
+                vehicle.set_autopilot(False, tm_port)
+            world.tick()
+            client.apply_batch_sync([carla.command.DestroyActor(a.id) for a in sensors + controllers + walkers + all_vehicles])
+            world.tick()
+        else:
+            world.tick()
+            client.apply_batch_sync([carla.command.DestroyActor(a.id) for a in sensors])
+            world.tick()
+            session.close()
         if hidden:
             world.enable_environment_objects(hidden, True)
         traffic_manager.set_synchronous_mode(False)

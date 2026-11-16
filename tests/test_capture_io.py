@@ -48,7 +48,10 @@ def test_invalid_values_are_rejected():
 def test_shipped_config_files_load():
     names = sorted(n for n in os.listdir(CONFIG_DIR) if n.endswith(".yaml"))
     assert names, "configs/ 目录下应该有配置文件"
-    configs = [load_config(os.path.join(CONFIG_DIR, n)) for n in names]
+    for n in names:
+        load_config(os.path.join(CONFIG_DIR, n))          # 每个配置文件（含场景配置）都要能读
+    # 下面只检查随机交通的天气配置组；scenario_*.yaml 的交通来自 .xosc，不属于这一组
+    configs = [load_config(os.path.join(CONFIG_DIR, n)) for n in names if not n.startswith("scenario_")]
     # 三个配置只差天气：种子和交通相同，才能保证"同一段交通、不同外观"
     assert len({(c.seed, c.map, c.traffic.vehicles, c.traffic.walkers, c.fps) for c in configs}) == 1
     assert len({c.weather.preset for c in configs}) > 1
@@ -87,7 +90,8 @@ def _fake_frame(rng, h=6, w=8):
                  tag=rng.integers(0, 29, 50).astype(np.uint8),
                  cos=rng.random(50).astype(np.float32))
     record = dict(frame=0, sim_time=1.25, ego_world=np.eye(4).tolist(), camera_world=np.eye(4).tolist(),
-                  labels=[dict(id=7, track_id=1, category="car", visible_px=120,
+                  scenario_status=None,
+                  labels=[dict(id=7, track_id=1, role=None, category="car", visible_px=120,
                                box3d=dict(center=[20.0, -3.0, 0.5], size=[4.6, 2.0, 1.5], yaw=0.1))])
     return rgb, depth, inst, lidar, record
 
@@ -133,7 +137,7 @@ def test_reader_rejects_unknown_format_version(tmp_path):
     SequenceWriter(str(tmp_path)).write_meta({})
     path = os.path.join(str(tmp_path), "meta.json")
     with open(path, encoding="utf-8") as f:
-        text = f.read().replace('"format_version": 1', '"format_version": 99')
+        text = f.read().replace('"format_version": 2', '"format_version": 99')
     with open(path, "w", encoding="utf-8") as f:
         f.write(text)
     with pytest.raises(ValueError, match="格式版本"):

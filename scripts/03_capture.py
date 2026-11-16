@@ -5,6 +5,10 @@
     python scripts/03_capture.py configs/clear_noon.yaml
     python scripts/03_capture.py configs/clear_noon.yaml --out data/seq_a --seed 3
     python scripts/03_capture.py configs/clear_noon.yaml --weather WetSunset --out data/wet_sunset
+    python scripts/03_capture.py configs/scenario_clear_noon.yaml --xosc path/to/lead_brake.xosc --out data/scn/a
+
+给了 --xosc（或配置里 scenario.xosc 非空）时，交通由 OpenSCENARIO 场景决定，而不是随机交通；
+需要 ScenarioRunner（见 capture/scenario.py）。场景提前结束时采集也提前结束。
 
 每次运行都是一次独立的采集：会重新加载地图，所以服务器里原有的东西会被清空。
 同一份配置和同一个种子，两次运行得到的交通完全相同。
@@ -31,6 +35,8 @@ def main() -> int:
     ap.add_argument("--seed", type=int, default=None, help="覆盖配置里的 seed")
     ap.add_argument("--weather", default=None, help="覆盖配置里的天气预设，例如 HardRainNoon")
     ap.add_argument("--duration", type=float, default=None, help="覆盖配置里的 duration_s（秒）")
+    ap.add_argument("--xosc", default=None,
+                    help="设置/覆盖配置里的 scenario.xosc：用这个 OpenSCENARIO 文件代替随机交通（相对路径相对于当前目录）")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=2000)
     ap.add_argument("--tm-port", type=int, default=8000)
@@ -45,6 +51,8 @@ def main() -> int:
         cfg.name = args.weather
     if args.duration is not None:
         cfg.duration_s = args.duration
+    if args.xosc is not None:
+        cfg.scenario.xosc = args.xosc
     cfg.validate()
 
     out_dir = args.out or os.path.join("data", cfg.name)

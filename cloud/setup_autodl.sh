@@ -47,7 +47,11 @@ fail() { echo -e "\n[失败] $*" >&2; exit 1; }
 trap 'echo "[失败] 第 $LINENO 行的命令出错（见上面的输出）。修好后重新运行本脚本即可，已完成的步骤会跳过。" >&2' ERR
 
 [ "$(id -u)" -eq 0 ] || fail "请用 root 运行（AutoDL 容器默认就是 root）"
-[ -d "$DATA" ] || fail "没有数据盘 $DATA：本脚本假设 AutoDL 的数据盘挂在这里"
+# 用 DATA_DIR 显式指定的目录（例如 Colab 的 /content/cosmos_data）不存在就建：它只是普通目录。
+# 默认的 /root/autodl-tmp 是 AutoDL 的数据盘挂载点，不存在说明实例不对，自己建一个会把东西写到 30 GB 的系统盘上，所以只报错。
+# （Colab 上第一次无人值守运行就因为没建这个目录在第 1 秒退出。）
+if [ -n "${DATA_DIR:-}" ]; then mkdir -p "$DATA"; fi
+[ -d "$DATA" ] || fail "没有数据盘 $DATA：本脚本假设 AutoDL 的数据盘挂在这里（其他平台用 DATA_DIR 指定目录）"
 mkdir -p "$WORK"
 
 # 写一个环境文件，以后每个新终端 `source` 它即可（run_jobs.py 也依赖这些变量）。不含 HF_TOKEN。

@@ -169,8 +169,8 @@ tar xf data/cosmos_jobs/smoke_outputs.tar -C data/cosmos_jobs/
 
 ## 步骤 7：在 Colab 上跑检测
 
-> **以下未在 Colab 上验证。** `cloud/detect_videos.py` 只在本机 CPU 上冒烟过（torch 2.15.0+cpu、torchvision 0.29.2+cpu、
-> Python 3.12，每段视频 3 帧、文件能被 `evaluation.detections.read_detections` 读回）。T4 上的速度、Drive 目录上的原子重命名没有实测。
+> **2026-11-17 在 Colab T4 上实测跑通**（Python 3.13.16、torch 2.14.1+cu130、torchvision 0.29.1+cu130）：6 段视频 × 93 帧
+> 共 118 秒，推理 5.1–5.9 帧/秒，输出直接写在 Drive 目录上，没有半个文件、没有帧数警告。下面的步骤就是那次用的。
 
 目标：用 COCO 预训练的 Faster R-CNN（`fasterrcnn_resnet50_fpn_v2`，`COCO_V1` 权重，分数下限 0.05，每帧最多 100 个框，fp32）
 逐帧检测 Cosmos 生成视频和送进 Cosmos 的 CARLA 原视频，结果写成 JSONL 带回本机，由 `evaluation/` 算"标签还成不成立"。
@@ -244,7 +244,10 @@ for p in sorted(glob.glob('data/step7/detections/*.jsonl')):
 `infer_fps`、`max_frames` 等），以及 `detect_summary.json`（版本、GPU、每段的状态 / 帧数 / 用时、跳过的文件和原因）。
 不会有半个文件：每个 `.jsonl` 先写成 `.tmp`、读回校验通过后才改成正式文件名；如果看到 `.tmp` 文件，那是断线时没写完的，可以删掉。
 
-### 耗时估计（未实测）
+### 耗时
+
+实测（T4，fp32，批大小 4）：每段 93 帧 15.7–18.2 秒，即每帧约 0.17–0.20 秒，落在下表估计的区间里；6 段共 118 秒（含加载模型）。
+下表是跑之前的估计，保留作对照：
 
 | 项目 | 估计 | 依据 |
 |---|---|---|

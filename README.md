@@ -168,7 +168,7 @@ Established by experiment, except where marked as read from the code. Each one s
 - Two-wheeler boxes include the rider, whereas COCO labels the rider as a separate person.
 - The semantic LiDAR is an ideal sensor: no intensity, no noise, no dropped points.
 - Scripted scenarios exist only for Town10HD_Opt, whose longest road is 120 m, so every scenario runs through a curve.
-- Scripted vehicles are moved by setting their velocity, not by tyre physics. This makes decelerations controllable and is not a vehicle-dynamics simulation.
+- Scripted vehicles are moved by setting their velocity, not by tyre physics. This makes decelerations controllable and is not a vehicle-dynamics simulation. Lane changes show it most: when ScenarioRunner switches to the waypoint in the target lane, `simple_vehicle_control` turns the velocity towards it within one frame, while the heading follows over one to two seconds, so the car slides sideways. Over the seven cut-in scenes the angle between velocity and heading peaked at 7–26° (above 15° in six), and the one-frame jump in sideways velocity implies 25–89 m/s² of lateral acceleration. A real car stays below about 10 m/s² (tyre grip on dry asphalt) and a few degrees of sideslip, and its heading turns before it moves sideways, not after.
 - The image-corruption check recognises one failure pattern only.
 - Control videos have not been run through a generative model yet. Whether the segmentation control should be the semantic or the instance video is not stated in the Cosmos documentation and is open.
 

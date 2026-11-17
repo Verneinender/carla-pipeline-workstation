@@ -7,5 +7,8 @@
 模块分工（纯计算与 I/O 分开，纯计算部分不需要 GPU、CARLA 服务器或 torch）：
 - metrics.py：IoU、逐帧配对、AP、分桶存活率、幻觉计数、按视频的 bootstrap 置信区间（纯 NumPy）
 - gt.py：读一个 Cosmos job 对应的数据帧标签，转成评估用的真值框（可见框、类别归并、忽略规则）
-检测器推理在云端跑（cloud/），结果以 JSONL 回到本机。
+- detections.py：检测结果 JSONL 的格式定义、读取与校验，COCO 类别到评估类别的映射
+- evaluate.py：一段视频的全部指标、按组汇总（附同场景 CARLA 对照）、生成视频与原视频的逐帧配对比较（纯计算）
+- report.py：CSV、summary.md、存活率图、失败样例拼图（I/O 与画图）
+检测器推理在云端跑（cloud/detect_videos.py），结果以 JSONL 回到本机；命令行入口是 scripts/07_eval_labels.py。
 """

@@ -10,7 +10,8 @@ import pytest
 from evaluation import detections as D
 
 HEADER = {"type": "header", "video": "cut_in_0000__clear_noon__edge.mp4", "role": "generated",
-          "job": "cut_in_0000__clear_noon", "combo": "edge", "detector": "fasterrcnn_resnet50_fpn",
+          "scene": "cut_in_0000", "job": "cut_in_0000__clear_noon", "combo": "edge",
+          "detector": "fasterrcnn_resnet50_fpn",
           "weights": "FasterRCNN_ResNet50_FPN_Weights.COCO_V1", "score_thresh": 0.05,
           "width": 1280, "height": 720, "frames": 2, "torch": "2.5.1", "torchvision": "0.20.1",
           "created": "2026-11-17T00:00:00+00:00"}
@@ -80,7 +81,7 @@ def test_round_trip(tmp_path):
 
 
 def test_carla_role_header_round_trip(tmp_path):
-    header = dict(HEADER, role="carla", combo=None, video="rgb.mp4", frames=1)
+    header = dict(HEADER, role="carla", job=None, combo=None, video="carla__cut_in_0000.mp4", frames=1)
     path = str(tmp_path / "carla.jsonl")
     D.write_detections(path, header, [D.DetFrame(0, np.zeros((0, 4)), np.zeros(0), np.zeros(0, int))])
     back, _ = D.read_detections(path)
@@ -137,7 +138,7 @@ def test_bad_header(tmp_path):
     with pytest.raises(D.DetectionFormatError, match=r":1: .*role"):
         D.read_detections(_write_lines(tmp_path / "a.jsonl", [no_role, _frame_line(0), _frame_line(1)]))
     # carla 原视频不该有控制组合
-    carla_with_combo = dict(HEADER, role="carla")
+    carla_with_combo = dict(HEADER, role="carla", job=None)
     with pytest.raises(D.DetectionFormatError, match=r":1: .*combo"):
         D.read_detections(_write_lines(tmp_path / "b.jsonl", [carla_with_combo, _frame_line(0), _frame_line(1)]))
     # 第一行不是文件头
@@ -167,3 +168,15 @@ def test_writer_refuses_bad_data(tmp_path):
     with pytest.raises(ValueError, match="x2 > x1"):
         D.write_detections(str(tmp_path / "x.jsonl"), dict(HEADER, frames=1), [bad])
     assert not (tmp_path / "x.jsonl").exists()      # 校验在写文件之前
+
+
+def test_header_scene_and_job_rules(tmp_path):
+    # scene 是找 CARLA 对照的钥匙；carla 原视频不属于某个任务（job = null）；生成视频的 job 必须属于这个 scene
+    frames = [_frame_line(0), _frame_line(1)]
+    bad = [dict(HEADER, scene=""),                                   # scene 为空
+           dict(HEADER, role="carla", combo=None),                   # carla 却带了 job
+           dict(HEADER, job="lead_brake_0000__clear_noon"),          # job 不属于这个 scene
+           dict(HEADER, job=None)]                                   # 生成视频没有 job
+    for i, header in enumerate(bad):
+        with pytest.raises(D.DetectionFormatError):
+            D.read_detections(_write_lines(tmp_path / f"h{i}.jsonl", [header] + frames))

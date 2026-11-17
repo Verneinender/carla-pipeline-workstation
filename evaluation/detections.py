@@ -9,7 +9,7 @@
 第 1 行：文件头
 
     {"type": "header", "video": "cut_in_0000__clear_noon__edge.mp4", "role": "generated",
-     "job": "cut_in_0000__clear_noon", "combo": "edge",
+     "scene": "cut_in_0000", "job": "cut_in_0000__clear_noon", "combo": "edge",
      "detector": "fasterrcnn_resnet50_fpn_v2", "weights": "FasterRCNN_ResNet50_FPN_V2_Weights.COCO_V1",
      "score_thresh": 0.05, "width": 1280, "height": 720, "frames": 93,
      "torch": "2.5.1", "torchvision": "0.20.1", "created": "2026-11-17T10:00:00+00:00"}
@@ -19,7 +19,9 @@
     | type | 固定为 "header" |
     | video | 被检测的视频文件名（不含目录） |
     | role | "generated"（Cosmos 生成的视频）或 "carla"（送进 Cosmos 的 CARLA 原视频 _controls/<场景>/rgb.mp4） |
-    | job | 任务名 <场景>__<变体>（conditioning.jobs.job_name）。carla 原视频按场景共用、各变体的窗口相同，写其中任一任务名即可 |
+    | scene | 场景名（例如 cut_in_0000）。评估时靠它找 CARLA 对照：同一场景的生成视频与 carla 原视频配对 |
+    | job | 任务名 <场景>__<变体>（conditioning.jobs.job_name），必须以 "<scene>__" 开头；role 为 "carla" 时必须是 null——\
+原视频按场景共用（_controls/<场景>/rgb.mp4），各变体的窗口相同，不属于某一个任务 |
     | combo | 控制组合名（edge、depth、seg、edge_depth_seg…）；role 为 "carla" 时必须是 null，为 "generated" 时必须是字符串 |
     | detector、weights | 检测器名称与权重名（torchvision 的构造函数名与 Weights 枚举名） |
     | score_thresh | 推理时的分数下限（box_score_thresh），低于它的框没有写进文件。算 AP 要用低阈值（0.05） |
@@ -77,7 +79,7 @@ COCO_TO_EVAL: Dict[int, Optional[str]] = {
 COCO_NUM_CLASSES = 91   # 合法 id 是 1–90（0 是背景，检测器不会输出）
 
 ROLES = ("generated", "carla")
-HEADER_KEYS = ("type", "video", "role", "job", "combo", "detector", "weights", "score_thresh",
+HEADER_KEYS = ("type", "video", "role", "scene", "job", "combo", "detector", "weights", "score_thresh",
                "width", "height", "frames", "torch", "torchvision", "created")
 # 框越界的容差（像素）。torchvision 把框裁到 [0, W] × [0, H]，正常文件里误差是 0；
 # 留 0.5 像素只是为了不让别的写法的浮点舍入误报，远小于缩放错误会造成的偏差（几十到几百像素）。
@@ -137,6 +139,13 @@ def check_header(header: Dict[str, Any]) -> None:
         raise ValueError(f"第一行的 type 应为 'header'，实际是 {header['type']!r}")
     if header["role"] not in ROLES:
         raise ValueError(f"role 只能是 {ROLES}，实际是 {header['role']!r}")
+    if not isinstance(header["scene"], str) or not header["scene"]:
+        raise ValueError(f"scene 必须是非空字符串，实际是 {header['scene']!r}")
+    if header["role"] == "carla" and header["job"] is not None:
+        raise ValueError(f"role 为 'carla' 时 job 必须是 null（原视频按场景共用），实际是 {header['job']!r}")
+    if header["role"] == "generated" and not (isinstance(header["job"], str)
+                                              and header["job"].startswith(header["scene"] + "__")):
+        raise ValueError(f"role 为 'generated' 时 job 必须是以 '{header['scene']}__' 开头的任务名，实际是 {header['job']!r}")
     if header["role"] == "carla" and header["combo"] is not None:
         raise ValueError(f"role 为 'carla' 时 combo 必须是 null，实际是 {header['combo']!r}")
     if header["role"] == "generated" and not isinstance(header["combo"], str):

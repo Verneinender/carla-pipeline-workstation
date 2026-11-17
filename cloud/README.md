@@ -14,6 +14,7 @@
 | `scripts/06_make_cosmos_jobs.py` | 本地 | 选窗口、导出控制视频、写 spec 和 `job.json`，打包成 `.tar` |
 | `cloud/setup_autodl.sh` | 云端 | 检查 GPU / 驱动 / 磁盘，装 uv 和官方环境，预下载权重，自检 |
 | `cloud/run_jobs.py` | 云端 | 逐个 spec 调官方推理，记录耗时、峰值显存，用 ffprobe 比较输入输出的帧数 / 分辨率 / fps |
+| `cloud/detect_videos.py` | Colab | 步骤 7：COCO 检测器逐帧检测生成视频和 CARLA 原视频，写成 `evaluation/detections.py` 约定的 JSONL（见文末一节） |
 
 ## 事先准备（不花钱）
 
@@ -165,3 +166,91 @@ tar xf data/cosmos_jobs/smoke_outputs.tar -C data/cosmos_jobs/
 | spec 的相对路径以 spec 所在目录为准 | `config.py` 的 `_from_file` 先 `os.chdir(path.parent)` 再校验 | 阶段 A 能找到文件即可 |
 | 命令行参数 `--disable-guardrails`、`--model`、`--num-steps` | `config.py` 的 `SetupArguments` / `InferenceOverrides` 字段名，经 tyro 转成连字符 | `python examples/inference.py --help` |
 | 20 fps 的数据被当成训练时的 16 fps 看 | 模型条件里的 fps 是 16–32 的随机数（`_get_data_batch_input`），不读输入 fps | 看生成视频的运动是否自然 |
+
+## 步骤 7：在 Colab 上跑检测
+
+> **以下未在 Colab 上验证。** `cloud/detect_videos.py` 只在本机 CPU 上冒烟过（torch 2.15.0+cpu、torchvision 0.29.2+cpu、
+> Python 3.12，每段视频 3 帧、文件能被 `evaluation.detections.read_detections` 读回）。T4 上的速度、Drive 目录上的原子重命名没有实测。
+
+目标：用 COCO 预训练的 Faster R-CNN（`fasterrcnn_resnet50_fpn_v2`，`COCO_V1` 权重，分数下限 0.05，每帧最多 100 个框，fp32）
+逐帧检测 Cosmos 生成视频和送进 Cosmos 的 CARLA 原视频，结果写成 JSONL 带回本机，由 `evaluation/` 算"标签还成不成立"。
+本机显卡被别的任务占着，所以借 Colab 的 T4。Colab 自带 torch、torchvision、opencv，不用装任何东西。
+
+脚本按文件名认视频，其他文件跳过并打印原因：
+
+| 文件名 | 角色 | 输出 |
+|---|---|---|
+| `carla__<场景>.mp4`，或任务包里的 `_controls/<场景>/rgb.mp4` | CARLA 原视频（`role: carla`） | `carla__<场景>.jsonl` |
+| `<场景>__<变体>__<组合>.mp4`（`run_jobs.py` 的输出名） | 生成视频（`role: generated`） | `<场景>__<变体>__<组合>.jsonl` |
+| `_controls/` 下的 `edge.mp4`、`depth.mp4`…，Cosmos 输出目录里的 `*_control*.mp4` | 控制视频 | 跳过 |
+| `outputs/<组合>__<模型>/` 下的视频（`--model edge/distilled` 等） | 文件名与基础模型相同，无法区分 | 跳过 |
+
+同一个输出名对应多个视频时：内容相同（sha256 一致，例如 `carla__<场景>.mp4` 和 `_controls/<场景>/rgb.mp4`）只检测一次；
+内容不同则全部跳过并在 `detect_summary.json` 的 `skipped` 里写明，需要人决定用哪个。
+
+### 1. 本机：打包视频
+
+```bash
+cd data/step7 && zip -r0 step7_videos.zip videos && cd -     # -0 只打包不压缩：mp4 本身已压缩；约 35 MB
+```
+
+### 2. 上传到 Google Drive
+
+在 Drive 网页里建文件夹 `MyDrive/step7/`，把这两个文件传进去：
+
+- `data/step7/step7_videos.zip`
+- `cloud/detect_videos.py`
+
+### 3. Colab：选 T4、运行
+
+新建笔记本 →「代码执行程序」→「更改运行时类型」→ 选 **T4 GPU**。然后运行一个单元格：
+
+```python
+from google.colab import drive
+drive.mount('/content/drive')
+
+# 视频解压到 Colab 本地磁盘：读本地比读 Drive 快
+!unzip -oq /content/drive/MyDrive/step7/step7_videos.zip -d /content/step7
+!ls /content/step7/videos
+!nvidia-smi --query-gpu=name,memory.total --format=csv
+
+# 输入：刚解压的目录 + Drive 上新一批 Cosmos 输出（run3 不存在时脚本只打印一行提示，照常处理其余视频）
+# 输出直接写到 Drive：断线不丢；重新运行同一个单元格会跳过已完成的视频，接着做没做完的
+!python /content/drive/MyDrive/step7/detect_videos.py \
+    --inputs /content/step7/videos /content/drive/MyDrive/cosmos_runs/run3 \
+    --out /content/drive/MyDrive/step7/detections
+```
+
+先看输出开头的"环境"一行：`device cuda`、`gpu Tesla T4`。如果是 `device cpu`，说明没选上 GPU（CPU 上每帧十几秒），
+停下来改运行时类型再跑。想先试一下可以在命令末尾加 `--max-frames 3`；之后去掉它重跑，脚本会发现参数不同、自动重做。
+
+每段视频打印帧数、用时、帧/秒、平均每帧检测数；读出的帧数与容器记录的帧数不一致时会打印警告（也写进汇总）。
+
+### 4. 带回本机
+
+把 Drive 上的 `MyDrive/step7/detections/` 整个文件夹下载下来（网页上右键 → 下载，会打成 zip），放到本机的 `data/step7/detections/`：
+
+```bash
+unzip ~/Downloads/detections-*.zip -d data/step7/          # 得到 data/step7/detections/*.jsonl 和 detect_summary.json
+conda run -n carla python -c "
+import glob
+from evaluation.detections import read_detections
+for p in sorted(glob.glob('data/step7/detections/*.jsonl')):
+    h, frames = read_detections(p)
+    print(p, h['role'], h['scene'], h['job'], h['combo'], h['frames'], 'frames', h.get('gpu'))"
+```
+
+文件夹里有：每段视频一个 `.jsonl`（格式见 `evaluation/detections.py`；文件头里额外记了 `video_sha256`、`gpu`、`elapsed_s`、
+`infer_fps`、`max_frames` 等），以及 `detect_summary.json`（版本、GPU、每段的状态 / 帧数 / 用时、跳过的文件和原因）。
+不会有半个文件：每个 `.jsonl` 先写成 `.tmp`、读回校验通过后才改成正式文件名；如果看到 `.tmp` 文件，那是断线时没写完的，可以删掉。
+
+### 耗时估计（未实测）
+
+| 项目 | 估计 | 依据 |
+|---|---|---|
+| 每帧推理（T4，fp32） | 0.1–0.25 秒 | torchvision 给这个模型标的计算量是 280 GFLOPs（`weights.meta["_ops"]`）；1280×720 在模型里缩放到 1333×750，计算量略多。T4 的 fp32 峰值 8.1 TFLOPS，检测模型通常只用到 15–40% |
+| 当前 6 段视频（6 × 93 帧） | 1–3 分钟 | 558 帧 × 上一行；另加首次下载权重（167 MB）和加载模型约半分钟 |
+| 一批 36 个 spec 的生成视频 + 3 段原视频 | 6–15 分钟 | 39 × 93 = 3627 帧 |
+
+本机 CPU 冒烟测得每帧 11–12 秒（Ryzen 7 5800X3D，torch 用 8 线程，一批 4 帧；10 帧 112.6 秒），只说明"CPU 上不可行"，
+不能拿来推 T4 的速度。

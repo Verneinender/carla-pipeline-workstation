@@ -229,6 +229,8 @@ conda activate carla
 pip install -e . --no-deps
 ```
 
+Run `pip install -e . --no-deps` again after adding a package to `packages` in `pyproject.toml`: the editable install records the package list when it is made, so a new package is not importable until then.
+
 Download [CARLA 0.9.16](https://github.com/carla-simulator/carla/releases/tag/0.9.16) and start the server:
 
 ```bash

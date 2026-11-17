@@ -13,6 +13,9 @@ dependencies:
   - numpy=1.26       # 固定在 1.x：CARLA 生态里不少代码还没适配 NumPy 2
   - pyyaml
   - pytest
+  # ---- 步骤 7：标签一致性评估 ----
+  - pycocotools      # 官方 COCOeval，用来交叉校验自己写的 AP（tests/test_metrics.py）；conda-forge 有预编译包，不用本机编译 C 扩展
+  - matplotlib-base  # 步骤 7d 画存活率 / PR 曲线图；只存 PNG，用 -base 免得装 Qt 和一串 X11 图形库
   - pip:
       - carla==0.9.16          # 客户端库，版本必须与 CARLA 服务器完全一致
       - opencv-python==4.11.0.86   # 固定版本：更新的版本要求 NumPy 2，pip 会悄悄把上面的 numpy=1.26 顶掉

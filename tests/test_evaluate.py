@@ -253,17 +253,67 @@ def test_paired_rejects_different_gt():
 # ----------------------------------------------------------- 失败样例挑选 ----
 
 
-def test_select_failures_reserves_slots_for_hallucinations():
-    # 10 帧：原视频全检出；生成视频偶数帧丢失（0 2 4 6 8），第 5 帧多一个幻觉。最多 4 帧：
-    # 幻觉只有 1 帧 → 占 1 个名额；丢失占 3 个，从 5 个丢失帧里均匀挑：下标 linspace(0, 4, 3) = 0, 2, 4 → 帧 0、4、8
-    carla = _video([True] * 10, info=_info("carla__s", role="carla", scene="s"))
-    gen = _video([k % 2 == 1 for k in range(10)], info=_info("g", scene="s"), extra={5: [(FAR, 0.8, CAR)]})
+def test_select_failures_reserves_slots_for_new_hallucinations():
+    # 10 帧：原视频全检出；生成视频偶数帧丢失（0 2 4 6 8），第 5 帧多一个新增幻觉（原视频 FAR 处什么都没有）；
+    # 第 7 帧两边都在 FAR 有 0.9 分误报 → persistent，不占名额。最多 4 帧：
+    # 新增幻觉只有 1 帧 → 占 1 个名额；丢失占 3 个，从 5 个丢失帧里均匀挑：下标 linspace(0, 4, 3) = 0, 2, 4 → 帧 0、4、8
+    carla = _video([True] * 10, info=_info("carla__s", role="carla", scene="s"), extra={7: [(FAR, 0.9, CAR)]})
+    gen = _video([k % 2 == 1 for k in range(10)], info=_info("g", scene="s"),
+                 extra={5: [(FAR, 0.8, CAR)], 7: [(FAR, 0.9, CAR)]})
     picked = E.select_failures(gen, carla, max_frames=4)
     assert [(f.video_frame, f.kind) for f in picked] == [
-        (0, E.KIND_LOST), (4, E.KIND_LOST), (5, E.KIND_HALLUCINATION), (8, E.KIND_LOST)]
+        (0, E.KIND_LOST), (4, E.KIND_LOST), (5, E.KIND_NEW_HALLUCINATION), (8, E.KIND_LOST)]
     assert picked[0].reasons[0].startswith("lost vehicle t1 15.0m")
-    # 没有对照时（carla 自己）：全检出、没有幻觉 → 没有失败帧
-    assert E.select_failures(carla, None, max_frames=4) == []
+    assert picked[2].reasons == ("new halluc vehicle 0.80 (carla 0.00)",)
+    # 没有对照时（carla 自己）：全检出，只有第 7 帧的误报 → 只挑第 7 帧，种类是普通幻觉
+    assert [(f.video_frame, f.kind) for f in E.select_failures(carla, None, max_frames=4)] == [
+        (7, E.KIND_HALLUCINATION)]
+
+
+# ----------------------------------------------------------- 幻觉来源 ----
+
+
+def test_split_hallucinations_new_persistent_removed():
+    # 一帧、没有真值，所以工作点上（分数 ≥ 0.5）的检测全是误报。默认 ref_score = 0.25、ref_iou = 0.3。
+    # 生成视频的三个车误报（0.9 分，都是 100×100）：
+    #   G1 [0,0,100,100]：原视频有 0.3 分的车 [0,0,100,50]，IoU = 5000/10000 = 0.5 ≥ 0.3、0.3 ≥ 0.25 → persistent
+    #   G2 [200,0,300,100]：原视频同一位置只有 0.2 分的车，低于 ref_score → new
+    #   G3 [400,0,500,100]：原视频同一位置是 0.9 分的"人"，类别不同 → new
+    # 原视频的两个误报（工作点上）：
+    #   R1 车 0.8 [600,0,700,100]：生成视频同一位置有 0.4 分的车（没过工作点，但 ≥ ref_score）→ 还在，不算 removed
+    #   R2 人 0.9 [400,0,500,100]（就是 G3 处的那个"人"）：生成视频那里没有人 → removed
+    g1, g2, g3, r1 = (0, 0, 100, 100), (200, 0, 300, 100), (400, 0, 500, 100), (600, 0, 700, 100)
+    carla_det = _det(0, ((0, 0, 100, 50), 0.3, CAR), (g2, 0.2, CAR), (g3, 0.9, PERSON), (r1, 0.8, CAR))
+    gen_det = _det(0, (g1, 0.9, CAR), (g2, 0.9, CAR), (g3, 0.9, CAR), (r1, 0.4, CAR))
+    carla = E.evaluate_video(_info("carla__s", role="carla", scene="s"), [[]], [carla_det])
+    gen = E.evaluate_video(_info("g", scene="s"), [[]], [gen_det])
+
+    veh, veh_gen_fps, veh_ref_fps = E.split_hallucinations(gen, carla, "vehicle")
+    assert [(f.det.box, f.origin, f.other_score) for f in veh_gen_fps] == [
+        (g1, E.ORIGIN_PERSISTENT, 0.3), (g2, E.ORIGIN_NEW, 0.2), (g3, E.ORIGIN_NEW, 0.0)]
+    assert [(f.det.box, f.origin) for f in veh_ref_fps] == [(r1, E.ORIGIN_KEPT)]
+    assert (veh.num_new, veh.num_persistent, veh.num_removed) == (2, 1, 0)
+    assert veh.new_box_h_median_px == 100.0 and veh.new_frames == (0,)
+
+    per, _, per_ref_fps = E.split_hallucinations(gen, carla, "person")
+    assert [(f.det.box, f.origin) for f in per_ref_fps] == [(g3, E.ORIGIN_REMOVED)]
+    assert (per.num_new, per.num_persistent, per.num_removed) == (0, 0, 1)
+    assert per.removed_frames == (0,) and math.isnan(per.new_box_h_median_px)
+
+    # 配对结果与分组合计带着同样的数（1 帧，所以每帧数 = 个数）
+    (p_veh,) = [p for p in E.compare_pairs([gen, carla]) if p.eval_class == "vehicle"]
+    assert p_veh.split.new_per_frame == 2.0 and p_veh.split.removed_per_frame == 0.0
+    (g_per,) = [g for g in E.aggregate_groups([gen, carla]) if g.group != E.CARLA_GROUP and g.eval_class == "person"]
+    assert g_per.matched.split.removed_per_frame == 1.0
+
+
+def test_split_hallucinations_rejects_high_inference_threshold():
+    # 检测文件只保留了 ≥ 0.3 的框，比 ref_score 0.25 高：0.25–0.3 的苗头看不到，判断会偏向"新增"，必须报错
+    info = E.VideoInfo(name="carla__s", role="carla", scene="s", det_score_thresh=0.3)
+    carla = E.evaluate_video(info, [[]], [_det(0)])
+    gen = E.evaluate_video(_info("g", scene="s"), [[]], [_det(0)])
+    with pytest.raises(ValueError, match="ref_score"):
+        E.split_hallucinations(gen, carla, "vehicle")
 
 
 # ----------------------------------------------------------- report 的纯函数 ----
@@ -308,4 +358,9 @@ def test_write_report_without_videos(tmp_path):
         ("0.7500", "-0.2500", "0.2500")
     carla_row = rows[(E.CARLA_GROUP, "vehicle")]
     assert carla_row["note"] == E.CARLA_GROUP_NOTE and carla_row["delta_survival"] == ""
-    assert "+0.250" in summary and "-0.250" in summary   # Δ每帧幻觉、Δ存活率
+    # 第 3 帧的 FAR 误报在原视频同位置没有任何检测 → 新增 1 个，每帧 1/4；没有原视频误报可消失
+    assert (veh["num_new"], veh["new_frames"], veh["num_removed"], veh["new_per_frame"]) == ("1", "3", "0", "0.2500")
+    assert (gen["new_per_frame"], gen["removed_per_frame"]) == ("0.2500", "0.0000")
+    # summary 主表用"新增幻觉/帧"和"消失误报/帧"代替 Δ每帧幻觉；Δ存活率 −0.25 还在
+    assert "新增幻觉/帧" in summary and "消失误报/帧" in summary and "Δ每帧幻觉 |" not in summary
+    assert "-0.250" in summary

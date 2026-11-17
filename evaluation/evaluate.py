@@ -11,7 +11,8 @@
    把组内各帧拼起来重新算的 AP；每个生成组再配一个"同场景 CARLA 对照"（只用该组所含场景的原视频，口径相同）
    并给出组 − 对照的差。CARLA 全部场景也汇总成一组，但只作参考（场景构成与生成组不同，不能直接相减）。
 3. compare_pairs：每段生成视频与同场景的 CARLA 原视频逐帧比较 → Δ存活率、Δ每帧幻觉数、ΔAP50，
-   以及"原视频检出、生成后丢失"等具体帧号。
+   以及"原视频检出、生成后丢失"等具体帧号；幻觉按位置分来源（split_hallucinations）：
+   new（原视频同位置没有，生成新增）、persistent（原视频就有）、removed（原视频的误报在生成后消失）。
 
 两个工作点指标的定义（分数阈值 score_thr、IoU 阈值 iou_thr）
 ---------------------------------------------------------
@@ -48,6 +49,9 @@ DEFAULT_SCORE_THR = 0.5
 DEFAULT_IOU_THR = 0.5
 # 距离分桶（米）：16 个场景窗口里目标距离 4–27 m，10 米一档；最后一档 [30, inf) 留给以后更远的目标。
 DEFAULT_BINS_M: Tuple[float, ...] = (0.0, 10.0, 20.0, 30.0, math.inf)
+# 幻觉来源判断的阈值（理由见 EvalConfig 的说明）
+DEFAULT_REF_SCORE = 0.25
+DEFAULT_REF_IOU = 0.3
 
 ROLE_CARLA = "carla"
 ROLE_GENERATED = "generated"
@@ -62,7 +66,14 @@ STATUS_NAMES = {M.TP: "TP", M.FP: "FP", M.IGNORED: "ignored"}
 # 失败帧的种类（FailureFrame.kind）
 KIND_LOST = "lost"                     # 原视频检出、生成后丢失（有原视频对照时）
 KIND_MISSED = "missed"                 # 漏检（没有对照时，例如 CARLA 原视频自己的失败）
-KIND_HALLUCINATION = "hallucination"   # 幻觉（有对照时只算"比原视频多出"的帧）
+KIND_HALLUCINATION = "hallucination"   # 幻觉（没有对照时）
+KIND_NEW_HALLUCINATION = "new halluc"  # 新增幻觉（有对照时只取 new，不取 persistent）
+
+# 误报的来源（FpOrigin.origin）。前两个给生成视频的误报，后两个给 CARLA 原视频的误报。
+ORIGIN_NEW = "new"                 # 原视频同帧同位置没有同类检测：生成可能凭空加了东西
+ORIGIN_PERSISTENT = "persistent"   # 原视频同位置就有同类检测：检测器在原视频上就会误报，不归因于生成
+ORIGIN_REMOVED = "removed"         # 原视频的误报在生成视频同位置没有了：那处场景内容被改写
+ORIGIN_KEPT = "kept"               # 原视频的误报在生成视频同位置还在
 
 
 # ---------------------------------------------------------------------------
@@ -71,10 +82,24 @@ KIND_HALLUCINATION = "hallucination"   # 幻觉（有对照时只算"比原视�
 
 @dataclass(frozen=True)
 class EvalConfig:
-    """工作点与分桶。AP 不受 score_thr / iou_thr 影响（它用 COCO 的 10 个 IoU 阈值、扫遍所有分数）。"""
+    """工作点与分桶。AP 不受 score_thr / iou_thr 影响（它用 COCO 的 10 个 IoU 阈值、扫遍所有分数）。
+
+    ref_score、ref_iou 用于给幻觉分来源（split_hallucinations）：生成视频的一个工作点误报，如果 CARLA 原视频
+    同一帧有同类别、分数 ≥ ref_score、IoU ≥ ref_iou 的检测，就算"原视频就有"（persistent），否则算"新增"（new）；
+    反方向判断原视频的误报在生成视频里是否"消失"（removed）。
+    两个阈值都故意比工作点（0.5 / 0.5）低：判断"原视频这里有没有东西"时，只要原视频同位置有个"像"的苗头
+    （检测器给了 0.25 分以上、框大致重叠）就不算新增——宁可少报新增，也不要把"原视频本来就有、只是分数
+    没过工作点"的误报算到生成头上。同理，生成视频里只要还有个苗头，原视频的误报就不算消失。
+    检测文件的推理下限 score_thresh 必须 ≤ ref_score，否则低分的苗头没写进文件，判断会偏向"新增"。
+    敏感性（2026-11-17，smoke 包 cut_in_0000 的三段生成视频，ref_score ∈ {0.1, 0.25, 0.5} × ref_iou ∈ {0.1, 0.3, 0.5}）：
+    vehicle 的 new 个数稳定（edge_auto 32–34、edge_depth_seg 16–17、edge 0）；person 在 edge_auto 上 59–152 波动——
+    人行道上的道具误报又小又密，"同一位置"的判定对阈值敏感，person 的 new 只能当量级看。
+    """
     score_thr: float = DEFAULT_SCORE_THR
     iou_thr: float = DEFAULT_IOU_THR
     bins_m: Tuple[float, ...] = DEFAULT_BINS_M
+    ref_score: float = DEFAULT_REF_SCORE
+    ref_iou: float = DEFAULT_REF_IOU
 
 
 @dataclass(frozen=True)
@@ -88,6 +113,7 @@ class VideoInfo:
     job: Optional[str] = None            # 生成视频的任务名；carla 为 None
     video_file: Optional[str] = None     # 视频文件名（不含目录），画失败样例时用
     data_frames: Tuple[int, ...] = ()    # 视频第 k 帧 = 数据帧 data_frames[k]
+    det_score_thresh: Optional[float] = None   # 检测文件头的推理分数下限；None = 未知（不核对）
 
 
 @dataclass(frozen=True)
@@ -383,6 +409,7 @@ class MatchedReference:
     missing_scenes: Tuple[str, ...]      # 组里出现、但没有 CARLA 检测结果的场景
     generated: PooledStats               # 组内属于 scenes 的生成视频；没有缺失场景时与组本身相同
     carla: PooledStats                   # scenes 的 CARLA 原视频
+    split: "HallucSplit"                 # generated 里各段视频与各自原视频逐帧比出的 new / persistent / removed 之和
 
     @property
     def has_reference(self) -> bool:
@@ -440,11 +467,14 @@ def aggregate_groups(results: Sequence[VideoResult], n_boot: int = 2000, alpha: 
         for cls in EVAL_CLASSES:
             matched = None
             if not is_carla:
+                matched_videos = [v for v in videos if v.info.scene in refs]
                 matched = MatchedReference(
                     scenes=covered, missing_scenes=missing,
-                    generated=pool_videos([v for v in videos if v.info.scene in refs], cls, bins_m,
-                                          n_boot, alpha, seed),
+                    generated=pool_videos(matched_videos, cls, bins_m, n_boot, alpha, seed),
                     carla=pool_videos([refs[s] for s in covered], cls, bins_m, n_boot, alpha, seed),
+                    # 幻觉来源是配对量：每段生成视频和它自己场景的原视频逐帧比，再把计数加起来
+                    split=HallucSplit.combine(
+                        [split_hallucinations(v, refs[v.info.scene], cls)[0] for v in matched_videos]),
                 )
             out.append(GroupClassResult(
                 group=label, role=first.role,
@@ -457,6 +487,121 @@ def aggregate_groups(results: Sequence[VideoResult], n_boot: int = 2000, alpha: 
 # ---------------------------------------------------------------------------
 # 3. 配对比较：生成视频 − 同场景 CARLA 原视频
 # ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class FpOrigin:
+    """一个工作点误报（OpDet.status == "FP"）的来源判断。"""
+    det: OpDet
+    origin: str                          # 生成视频的误报：ORIGIN_NEW / ORIGIN_PERSISTENT；
+                                         # 原视频的误报：ORIGIN_REMOVED / ORIGIN_KEPT
+    other_score: float                   # 对方视频同一帧、同类别、与它 IoU ≥ ref_iou 的检测里的最高分；没有时为 0
+                                         # （含低于工作点的检测，文件里写了多低就看多低）。≥ ref_score 即"对方也有"
+
+
+@dataclass
+class HallucSplit:
+    """一段生成视频（或一组生成视频合计）在一个类别上的幻觉来源计数。
+
+    为什么要分来源：同一个检测器在 CARLA 原视频上本来就有误报（例如人行道上细高的护柱被当成 person），
+    生成视频把这些道具改写或抹掉后误报变少，"Δ每帧幻觉"会变成负数，看上去像"生成更好"，其实是场景内容被改了。
+    所以把两件事分开数：new = 生成视频在原视频没有东西的位置新冒出的误报（生成凭空加了东西的候选）；
+    removed = 原视频的误报在生成视频里消失了（那处场景内容被改写）。persistent 两边都有，不归因于生成。
+    """
+    num_frames: int
+    num_new: int
+    num_persistent: int
+    num_removed: int
+    new_box_h_px: Tuple[float, ...]      # 每个新增误报的框高（像素），看它们是远处的小东西还是近处的大东西
+    new_frames: Tuple[int, ...] = ()     # 有新增误报的帧（单段视频时填；合计时为空）
+    removed_frames: Tuple[int, ...] = ()  # 有误报消失的帧（同上）
+
+    @property
+    def new_per_frame(self) -> float:
+        return self.num_new / self.num_frames if self.num_frames > 0 else float("nan")
+
+    @property
+    def persistent_per_frame(self) -> float:
+        return self.num_persistent / self.num_frames if self.num_frames > 0 else float("nan")
+
+    @property
+    def removed_per_frame(self) -> float:
+        return self.num_removed / self.num_frames if self.num_frames > 0 else float("nan")
+
+    @property
+    def new_box_h_median_px(self) -> float:
+        return float(np.median(self.new_box_h_px)) if self.new_box_h_px else float("nan")
+
+    @staticmethod
+    def combine(splits: Sequence["HallucSplit"]) -> "HallucSplit":
+        """多段视频合计：计数相加、框高拼接（中位数在合并后的全部框上取，不是各段中位数的平均）。"""
+        return HallucSplit(
+            num_frames=sum(s.num_frames for s in splits), num_new=sum(s.num_new for s in splits),
+            num_persistent=sum(s.num_persistent for s in splits), num_removed=sum(s.num_removed for s in splits),
+            new_box_h_px=tuple(h for s in splits for h in s.new_box_h_px))
+
+
+def _other_side_score(box: Sequence[float], other_boxes: np.ndarray, other_scores: np.ndarray,
+                      ref_iou: float) -> float:
+    """对方视频同帧同类的全部检测里，与 box 的 IoU ≥ ref_iou 的最高分；没有时为 0。"""
+    if len(other_boxes) == 0:
+        return 0.0
+    ious = M.box_iou(np.asarray([box], dtype=np.float64), other_boxes)[0]
+    hit = ious >= ref_iou
+    return float(other_scores[hit].max()) if hit.any() else 0.0
+
+
+def _classify_fps(src: ClassResult, other: ClassResult, ref_score: float, ref_iou: float,
+                  present: str, absent: str) -> List[FpOrigin]:
+    """src 的每个工作点误报，到 other 同一帧找同类、分数 ≥ ref_score、IoU ≥ ref_iou 的检测：找到记 present，否则 absent。
+
+    "对方的检测"用文件里该类别的全部检测（ap_inputs，通常低到 0.05 分），不限于对方的工作点，也不管它在对方那边
+    是 TP 还是 FP——问题只是"对方同一位置有没有被检测器看成同类的东西"。类别按评估类别比较（car、truck、bus 都是 vehicle）。
+    """
+    out = []
+    for d in src.op_dets:
+        if d.status != "FP":
+            continue
+        _, _, other_boxes, other_scores = other.ap_inputs[d.video_frame]
+        s = _other_side_score(d.box, other_boxes, other_scores, ref_iou)
+        out.append(FpOrigin(det=d, origin=present if s >= ref_score else absent, other_score=s))
+    return out
+
+
+def split_hallucinations(gen: VideoResult, ref: VideoResult, cls: str
+                         ) -> Tuple[HallucSplit, List[FpOrigin], List[FpOrigin]]:
+    """生成视频 vs 同场景原视频，一个类别：把双方的工作点误报按来源分类。阈值取 gen.config 的 ref_score、ref_iou。
+
+    返回 (计数, 生成视频误报的分类 [new / persistent], 原视频误报的分类 [removed / kept])。
+    两段视频第 k 帧是同一个数据帧（见模块说明），所以"同一帧同一位置"可以直接比框。
+
+    已知取舍：
+    - "原视频同位置有检测"不区分那个检测在原视频里是 TP 还是 FP。所以生成视频在真车附近多出的一个偏移框
+      （与真值 IoU < iou_thr、成了误报，但与原视频那辆车的 TP 框 IoU ≥ ref_iou）会算 persistent 而不是 new。
+      它确实不是"凭空多出的东西"，符合"宁可少报新增"；代价是 persistent 里混有定位偏差，不全是"原视频就有的误报"。
+    - 不是一一配对：原视频同位置的一个检测可以让生成视频的几个误报都算 persistent（反方向同理），
+      所以 persistent 与 kept 的个数一般不相等；new + persistent 恒等于生成视频的误报数，removed + kept 恒等于原视频的。
+    """
+    cfg = gen.config
+    for v in (gen, ref):
+        thresh = v.info.det_score_thresh
+        if thresh is not None and thresh > cfg.ref_score:
+            raise ValueError(f"{v.info.name} 的检测文件只保留了分数 ≥ {thresh} 的框，高于 ref_score = {cfg.ref_score}："
+                             f"低分的苗头没写进文件，无法判断误报是不是原视频就有")
+    g, r = gen.classes[cls], ref.classes[cls]
+    if g.num_frames != r.num_frames:
+        raise ValueError(f"{gen.info.name} 有 {g.num_frames} 帧，对照 {ref.info.name} 有 {r.num_frames} 帧")
+    gen_fps = _classify_fps(g, r, cfg.ref_score, cfg.ref_iou, ORIGIN_PERSISTENT, ORIGIN_NEW)
+    ref_fps = _classify_fps(r, g, cfg.ref_score, cfg.ref_iou, ORIGIN_KEPT, ORIGIN_REMOVED)
+    new = [f for f in gen_fps if f.origin == ORIGIN_NEW]
+    removed = [f for f in ref_fps if f.origin == ORIGIN_REMOVED]
+    split = HallucSplit(
+        num_frames=g.num_frames, num_new=len(new),
+        num_persistent=sum(f.origin == ORIGIN_PERSISTENT for f in gen_fps), num_removed=len(removed),
+        new_box_h_px=tuple(f.det.box[3] - f.det.box[1] for f in new),
+        new_frames=tuple(sorted({f.det.video_frame for f in new})),
+        removed_frames=tuple(sorted({f.det.video_frame for f in removed})))
+    return split, gen_fps, ref_fps
+
 
 @dataclass
 class PairedClassResult:
@@ -479,7 +624,8 @@ class PairedClassResult:
     d_ap50: float
     lost_frames: Tuple[int, ...]         # 原视频检出、生成后丢失（至少一个真值如此）的帧
     recovered_frames: Tuple[int, ...]    # 原视频漏检、生成后反而检出的帧（反方向，Δ存活率是两者相抵的结果）
-    extra_halluc_frames: Tuple[int, ...]  # 生成视频幻觉数 > 原视频的帧（原视频没有、生成后多出）
+    extra_halluc_frames: Tuple[int, ...]  # 生成视频幻觉数 > 原视频的帧（只比个数，不看位置；按位置分的见 split）
+    split: Optional[HallucSplit]         # 幻觉来源 new / persistent / removed；无对照时为 None
 
     @property
     def has_reference(self) -> bool:
@@ -504,7 +650,7 @@ def compare_pair(gen: VideoResult, ref: Optional[VideoResult], cls: str) -> Pair
     if ref is None:
         return PairedClassResult(reference=None, survival_ref=nan, d_survival=nan, halluc_pf_ref=nan,
                                  d_halluc_pf=nan, ap50_ref=nan, d_ap50=nan, lost_frames=(),
-                                 recovered_frames=(), extra_halluc_frames=(), **base)
+                                 recovered_frames=(), extra_halluc_frames=(), split=None, **base)
 
     r = ref.classes[cls]
     if r.num_frames != g.num_frames:
@@ -521,7 +667,8 @@ def compare_pair(gen: VideoResult, ref: Optional[VideoResult], cls: str) -> Pair
         survival_ref=r.survival_rate, d_survival=g.survival_rate - r.survival_rate,
         halluc_pf_ref=r.halluc_per_frame, d_halluc_pf=g.halluc_per_frame - r.halluc_per_frame,
         ap50_ref=r.ap50, d_ap50=g.ap50 - r.ap50,
-        lost_frames=tuple(lost), recovered_frames=tuple(recovered), extra_halluc_frames=tuple(extra), **base)
+        lost_frames=tuple(lost), recovered_frames=tuple(recovered), extra_halluc_frames=tuple(extra),
+        split=split_hallucinations(gen, ref, cls)[0], **base)
 
 
 def carla_by_scene(results: Sequence[VideoResult]) -> Dict[str, VideoResult]:
@@ -550,7 +697,8 @@ def compare_pairs(results: Sequence[VideoResult]) -> List[PairedClassResult]:
 @dataclass(frozen=True)
 class FailureFrame:
     video_frame: int
-    kind: str                            # KIND_LOST / KIND_MISSED / KIND_HALLUCINATION（按优先级取最重要的一个）
+    kind: str                            # KIND_LOST / KIND_MISSED / KIND_NEW_HALLUCINATION / KIND_HALLUCINATION
+                                         # （按优先级取最重要的一个）
     reasons: Tuple[str, ...]             # 这一帧所有失败原因，英文短句（cv2.putText 画不了中文）
 
 
@@ -572,9 +720,10 @@ def select_failures(result: VideoResult, reference: Optional[VideoResult] = None
 
     有对照（reference = 同场景的 carla 结果）时：
     - 第一优先：原视频检出、生成后丢失（KIND_LOST）——这是归因于生成的漏检；
-    - 第二优先：生成视频的幻觉比原视频多的帧（KIND_HALLUCINATION）。
+    - 第二优先：有新增幻觉（ORIGIN_NEW）的帧（KIND_NEW_HALLUCINATION）。persistent 的误报原视频上就有，
+      不归因于生成，不占名额（它们仍会画在图上，用另一种颜色，见 report.draw_panel）。
     没有对照时（CARLA 原视频自己的失败，或生成视频找不到对照）：
-    - 第一优先：任何漏检（KIND_MISSED）；第二优先：任何幻觉。
+    - 第一优先：任何漏检（KIND_MISSED）；第二优先：任何幻觉（KIND_HALLUCINATION）。
 
     名额分配：幻觉最多占一半（max_frames // 2），其余给第一优先；某一类不够时把空位让给另一类。
     不严格"先排满第一优先"，是因为丢失帧常常有几十个，严格排满之后幻觉一帧也上不了图，
@@ -592,17 +741,21 @@ def select_failures(result: VideoResult, reference: Optional[VideoResult] = None
                     primary.add(o.video_frame)
                     reasons[o.video_frame].append(
                         f"lost {cls} t{o.track_id} {o.distance_m:.1f}m (carla {ro.det_score:.2f})")
-            extra = set(np.flatnonzero(cr.halluc_by_frame > reference.classes[cls].halluc_by_frame).tolist())
+            _, gen_fps, _ = split_hallucinations(result, reference, cls)
+            for f in gen_fps:
+                if f.origin == ORIGIN_NEW:
+                    secondary.add(f.det.video_frame)
+                    reasons[f.det.video_frame].append(
+                        f"new halluc {cls} {f.det.score:.2f} (carla {f.other_score:.2f})")
         else:
             for o in cr.outcomes:
                 if not o.survived:
                     primary.add(o.video_frame)
                     reasons[o.video_frame].append(f"missed {cls} t{o.track_id} {o.distance_m:.1f}m")
-            extra = set(np.flatnonzero(cr.halluc_by_frame > 0).tolist())
-        for d in cr.op_dets:
-            if d.status == "FP" and d.video_frame in extra:
-                secondary.add(d.video_frame)
-                reasons[d.video_frame].append(f"halluc {cls} {d.score:.2f}")
+            for d in cr.op_dets:
+                if d.status == "FP":
+                    secondary.add(d.video_frame)
+                    reasons[d.video_frame].append(f"halluc {cls} {d.score:.2f}")
 
     prim = sorted(primary)
     sec = sorted(secondary - primary)          # 同时是两类的帧算第一优先
@@ -611,5 +764,6 @@ def select_failures(result: VideoResult, reference: Optional[VideoResult] = None
     h_quota = min(len(sec), max_frames - p_quota)   # 第一优先不够时，幻觉补满
     chosen = sorted(_spread(prim, p_quota) + _spread(sec, h_quota))
     first_kind = KIND_LOST if reference is not None else KIND_MISSED
-    return [FailureFrame(video_frame=k, kind=first_kind if k in primary else KIND_HALLUCINATION,
+    second_kind = KIND_NEW_HALLUCINATION if reference is not None else KIND_HALLUCINATION
+    return [FailureFrame(video_frame=k, kind=first_kind if k in primary else second_kind,
                          reasons=tuple(reasons[k])) for k in chosen]

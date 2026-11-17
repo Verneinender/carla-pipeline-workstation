@@ -4,7 +4,7 @@
 用法：
     python scripts/07_eval_labels.py --jobs data/cosmos_jobs/smoke --dets <检测 JSONL 目录> \\
         --videos data/step7/videos --out <输出目录> [--score-thr 0.5] [--iou 0.5] \\
-        [--bins 0,10,20,30,inf] [--failures 8]
+        [--bins 0,10,20,30,inf] [--failures 8] [--ref-score 0.25] [--ref-iou 0.3]
 
 输入
 - --dets：检测结果目录，里面每个 *.jsonl 是一段视频的逐帧检测（格式见 evaluation/detections.py）。
@@ -29,7 +29,9 @@ from typing import Dict, List, Tuple
 from evaluation import evaluate as E
 from evaluation import report as R
 from evaluation.detections import read_detections
-from evaluation.gt import GtBox, JobInfo, load_job, load_job_gt
+from evaluation.gt import GtBox, load_job_gt
+# 检测文件 ↔ job 的对应规则与 scripts/07_legacy_crosscheck.py 共用，放在包里（理由见 evaluation/inputs.py）
+from evaluation.inputs import InputError, check_header_against_job, job_for_header, load_jobs, video_name
 
 
 def parse_bins(text: str) -> Tuple[float, ...]:
@@ -43,55 +45,6 @@ def parse_bins(text: str) -> Tuple[float, ...]:
     return edges
 
 
-def load_jobs(jobs_dir: str) -> Dict[str, JobInfo]:
-    """任务名 → JobInfo。下划线开头的目录（_controls）不是任务，glob 的 */job.json 自然不会匹配到它。"""
-    jobs = {}
-    for path in sorted(glob.glob(os.path.join(jobs_dir, "*", "job.json"))):
-        job = load_job(path)
-        jobs[job.name] = job
-    if not jobs:
-        raise SystemExit(f"{jobs_dir} 下没有 */job.json")
-    return jobs
-
-
-def job_for_header(header: dict, jobs: Dict[str, JobInfo], det_path: str) -> JobInfo:
-    """找出一个检测文件对应的 job。
-
-    - generated：文件头的 job 就是任务名，直接查。
-    - carla：原视频按场景共用，没有自己的 job。取该场景的全部变体，核对 data_frames、分辨率完全相同
-      （否则说明这些变体的窗口不同，原视频只可能对应其中一个，不能随便挑），然后用名字排第一的那个取真值。
-    """
-    if header["role"] == E.ROLE_GENERATED:
-        job = jobs.get(header["job"])
-        if job is None:
-            raise SystemExit(f"{det_path}：文件头的 job {header['job']!r} 不在任务包里（已有 {sorted(jobs)}）")
-        return job
-    same_scene = [jobs[name] for name in sorted(jobs) if jobs[name].scene == header["scene"]]
-    if not same_scene:
-        raise SystemExit(f"{det_path}：任务包里没有场景 {header['scene']!r} 的任务")
-    first = same_scene[0]
-    for other in same_scene[1:]:
-        if (other.data_frames, other.width, other.height) != (first.data_frames, first.width, first.height):
-            raise SystemExit(f"{det_path}：场景 {header['scene']} 的变体 {first.name} 与 {other.name} 窗口或分辨率不同，"
-                             f"不知道原视频对应哪一个")
-    return first
-
-
-def check_header_against_job(header: dict, job: JobInfo, det_path: str) -> None:
-    """帧数、分辨率必须与 job 一致。不一致就报错，不缩放、不截断——错位的评估比没有评估更糟。"""
-    expected = (len(job.data_frames), job.width, job.height)
-    got = (header["frames"], header["width"], header["height"])
-    if got != expected:
-        raise SystemExit(f"{det_path}：检测文件 (帧数, 宽, 高) = {got}，job {job.name} 是 {expected}")
-
-
-def video_name(header: dict) -> str:
-    """结果里的视频名，与 data/step7/videos 的命名约定相同：carla__<场景>、<任务名>__<控制组合>。"""
-    if header["role"] == E.ROLE_CARLA:
-        return f"carla__{header['scene']}"
-    return f"{header['job']}__{header['combo']}"
-
-
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--jobs", required=True, help="Cosmos 任务包目录（含 <场景>__<变体>/job.json）")
@@ -103,9 +56,14 @@ def main() -> int:
     ap.add_argument("--bins", type=parse_bins, default=E.DEFAULT_BINS_M,
                     help="距离分桶边界（米），逗号分隔，默认 0,10,20,30,inf")
     ap.add_argument("--failures", type=int, default=8, help="每段视频最多画几帧失败样例，0 = 不画（默认 8）")
+    ap.add_argument("--ref-score", type=float, default=E.DEFAULT_REF_SCORE,
+                    help="判断误报'原视频就有'时，原视频同位置检测的最低分（默认 0.25）")
+    ap.add_argument("--ref-iou", type=float, default=E.DEFAULT_REF_IOU,
+                    help="判断误报'原视频就有'时，与原视频同位置检测的最低 IoU（默认 0.3）")
     args = ap.parse_args()
 
-    config = E.EvalConfig(score_thr=args.score_thr, iou_thr=args.iou, bins_m=tuple(args.bins))
+    config = E.EvalConfig(score_thr=args.score_thr, iou_thr=args.iou, bins_m=tuple(args.bins),
+                          ref_score=args.ref_score, ref_iou=args.ref_iou)
     jobs = load_jobs(args.jobs)
     det_paths = sorted(glob.glob(os.path.join(args.dets, "*.jsonl")))
     if not det_paths:
@@ -129,7 +87,8 @@ def main() -> int:
         info = E.VideoInfo(
             name=name, role=header["role"], scene=header["scene"],
             variant=job.variant if is_gen else None, combo=header["combo"] if is_gen else None,
-            job=job.name if is_gen else None, video_file=header["video"], data_frames=job.data_frames)
+            job=job.name if is_gen else None, video_file=header["video"], data_frames=job.data_frames,
+            det_score_thresh=float(header["score_thresh"]))
         result = E.evaluate_video(info, gt_cache[job.name], det_frames, config)
         results.append(result)
         sizes[name] = (header["width"], header["height"])
@@ -154,4 +113,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except InputError as e:
+        # 检测文件与任务包对不上是"用法错误"，打印一行原因退出即可，不需要整段 traceback
+        sys.exit(f"错误：{e}")

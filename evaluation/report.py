@@ -27,9 +27,10 @@ matplotlib.use("Agg")   # 无显示器；环境里装的是 matplotlib-base（�
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 
-from .evaluate import (CARLA_GROUP, CARLA_GROUP_NOTE, ROLE_CARLA, ROLE_GENERATED, EvalConfig,  # noqa: E402
-                       FailureFrame, GroupClassResult, OpDet, PairedClassResult, PooledStats, VideoResult,
-                       carla_by_scene, select_failures)
+from .evaluate import (CARLA_GROUP, CARLA_GROUP_NOTE, ORIGIN_KEPT, ORIGIN_NEW, ORIGIN_PERSISTENT,  # noqa: E402
+                       ORIGIN_REMOVED, ROLE_CARLA, ROLE_GENERATED, EvalConfig, FailureFrame, GroupClassResult,
+                       OpDet, PairedClassResult, PooledStats, VideoResult, carla_by_scene, select_failures,
+                       split_hallucinations)
 from .gt import EVAL_CLASSES, GtBox  # noqa: E402
 
 # 失败样例里每个画面缩到这个宽度（像素）。原图 1280×720 → 640×360，两张并排正好 1280 宽。
@@ -39,8 +40,12 @@ TILE_W = 640
 COLOR_GT = (0, 200, 0)            # 真值：绿
 COLOR_GT_IGNORED = (150, 150, 150)  # 忽略真值：灰
 COLOR_TP = (255, 120, 0)          # 配上真值的检测：蓝（偏亮，暗夜画面上也看得见）
-COLOR_FP = (0, 0, 255)            # 幻觉：红
+COLOR_FP = (0, 0, 255)            # 幻觉：红（有对照时专指新增幻觉、或原视频上生成后消失的误报）
+COLOR_FP_PERSISTENT = (0, 165, 255)  # 原视频就有的误报：橙。不归因于生成，用另一种颜色，免得和新增幻觉混在一起
 COLOR_DET_IGNORED = (200, 200, 200)  # 落在忽略真值上的检测：浅灰
+
+# 误报来源在图上的标签（evaluate.ORIGIN_*）：生成画面上 NEW / old，原视频画面上 gone / 不标
+ORIGIN_TAGS = {ORIGIN_NEW: "NEW", ORIGIN_PERSISTENT: "old", ORIGIN_REMOVED: "gone", ORIGIN_KEPT: ""}
 
 
 # ---------------------------------------------------------------------------
@@ -137,6 +142,7 @@ def _matched_columns(g: GroupClassResult, bins: Sequence[str]) -> Dict[str, str]
                  "matched_gen_n_videos", "matched_gen_num_gt", "matched_gen_survival",
                  "matched_gen_halluc_per_frame", "matched_gen_ap50",
                  "delta_survival", "delta_halluc_per_frame", "delta_ap50"]
+                + list(_split_columns(None, with_frames=False))
                 + [f"matched_carla_{p}_{b}" for b in bins for p in ("n", "survival")])
         return {k: "" for k in keys}
     c, s = m.carla, m.generated
@@ -153,6 +159,8 @@ def _matched_columns(g: GroupClassResult, bins: Sequence[str]) -> Dict[str, str]
         "matched_gen_ap50": _num(s.ap50),
         "delta_survival": _num(m.delta_survival), "delta_halluc_per_frame": _num(m.delta_halluc_per_frame),
         "delta_ap50": _num(m.delta_ap50),
+        # 幻觉来源：组内有对照的生成视频各自与原视频逐帧比，再合计（没有对照时帧数为 0，比值为 nan）
+        **_split_columns(m.split if m.has_reference else None, with_frames=False),
     }
     cols.update({f"matched_carla_{k}": v for k, v in _bin_columns(c.by_distance).items()})
     return cols
@@ -194,7 +202,31 @@ def paired_rows(pairs: Sequence[PairedClassResult]) -> List[Dict[str, str]]:
         "n_extra_halluc": _num(len(p.extra_halluc_frames)),
         "extra_halluc_frames": _frames_str(p.extra_halluc_frames),
         "n_recovered": _num(len(p.recovered_frames)), "recovered_frames": _frames_str(p.recovered_frames),
+        **_split_columns(p.split, with_frames=True),
     } for p in pairs]
+
+
+def _split_columns(split, with_frames: bool) -> Dict[str, str]:
+    """幻觉来源的列（evaluate.HallucSplit）。没有对照（split 为 None）时数值写 nan、帧号留空——
+    reference 列已经写明"无对照"，数值列保持可被当成数读（pandas 等读 nan 没问题，读中文会把整列变成字符串）。"""
+    nan = float("nan")
+    cols = {
+        "num_new": _num(split.num_new if split else nan),
+        "num_persistent": _num(split.num_persistent if split else nan),
+        "num_removed": _num(split.num_removed if split else nan),
+        "new_per_frame": _num(split.new_per_frame if split else nan),
+        "persistent_per_frame": _num(split.persistent_per_frame if split else nan),
+        "removed_per_frame": _num(split.removed_per_frame if split else nan),
+        "new_box_h_median_px": _num(split.new_box_h_median_px if split else nan, 1),
+    }
+    if with_frames:
+        cols.update({
+            "n_new_frames": _num(len(split.new_frames) if split else nan),
+            "new_frames": _frames_str(split.new_frames) if split else "",
+            "n_removed_frames": _num(len(split.removed_frames) if split else nan),
+            "removed_frames": _frames_str(split.removed_frames) if split else "",
+        })
+    return cols
 
 
 def gt_detail_rows(results: Sequence[VideoResult]) -> List[Dict[str, str]]:
@@ -269,13 +301,23 @@ def _matched_row(g: GroupClassResult) -> List[str]:
     if not m.has_reference:
         # 组里的场景全都没有 CARLA 检测结果：对照一侧整列写"无对照"，生成一侧给组本身的数字
         return [g.group, g.eval_class, "无", missing, f"— / {s.num_gt}", "无对照", _ci(s.survival_rate, s.survival_ci),
-                "无对照", f"无对照 → {_md(s.halluc_per_frame)}", "无对照", f"无对照 → {_md(s.ap50)}", "无对照",
-                f"无对照 → {_md(s.ap)}"]
+                "无对照", f"无对照 → {_md(s.halluc_per_frame)}", "无对照", "无对照", f"无对照 → {_md(s.ap50)}",
+                "无对照", f"无对照 → {_md(s.ap)}"]
     c, gm = m.carla, m.generated
     return [g.group, g.eval_class, _scenes_str(m.scenes), missing, f"{c.num_gt} / {gm.num_gt}",
             _ci(c.survival_rate, c.survival_ci), _ci(gm.survival_rate, gm.survival_ci), _signed(m.delta_survival),
-            f"{_md(c.halluc_per_frame)} → {_md(gm.halluc_per_frame)}", _signed(m.delta_halluc_per_frame),
+            f"{_md(c.halluc_per_frame)} → {_md(gm.halluc_per_frame)}",
+            _md(m.split.new_per_frame), _md(m.split.removed_per_frame),
             f"{_md(c.ap50)} → {_md(gm.ap50)}", _signed(m.delta_ap50), f"{_md(c.ap)} → {_md(gm.ap)}"]
+
+
+def _split_note(config: EvalConfig) -> str:
+    """主表和配对表前的说明：新增幻觉、消失误报的含义，以及为什么不报 Δ每帧幻觉。"""
+    return (f"新增幻觉/帧 = 生成视频的误报中，原视频同一帧同一位置（IoU ≥ {config.ref_iou:g}）没有同类检测"
+            f"（分数 ≥ {config.ref_score:g}）的那些，是\"生成凭空加了东西\"的候选；"
+            f"消失误报/帧 = 原视频的误报在生成视频同位置找不到同类检测，说明那处场景内容被生成改写了。"
+            f"两者分开报而不报 Δ每帧幻觉（在 groups.csv / paired.csv 里）：原视频上检测器本来就有误报，"
+            f"生成把那些东西抹掉会让 Δ 变负，看上去像\"生成更好\"，其实是场景内容变了。")
 
 
 def _stats_table(groups: Iterable[GroupClassResult]) -> List[str]:
@@ -316,11 +358,14 @@ def summary_markdown(results: Sequence[VideoResult], groups: Sequence[GroupClass
         "",
         MATCHED_NOTE,
         "",
+        _split_note(config),
+        "",
     ]
     gen_groups = [g for g in groups if g.matched is not None]
     lines += _table(
         ["组", "类别", "对照场景", "缺对照场景", "真值 对照/生成", "存活率 对照 [95% CI]", "存活率 生成 [95% CI]",
-         "Δ存活率", "每帧幻觉 对照 → 生成", "Δ每帧幻觉", "AP50 对照 → 生成", "ΔAP50", "AP 对照 → 生成"],
+         "Δ存活率", "每帧幻觉 对照 → 生成", "新增幻觉/帧", "消失误报/帧", "AP50 对照 → 生成", "ΔAP50",
+         "AP 对照 → 生成"],
         (_matched_row(g) for g in gen_groups if _group_has_content(g)))
 
     if any(g.matched.missing_scenes for g in gen_groups):
@@ -350,19 +395,23 @@ def summary_markdown(results: Sequence[VideoResult], groups: Sequence[GroupClass
     lines += _table(["组", "类别", "一侧"] + bins, dist_rows)
 
     lines += ["", "## 配对比较（生成视频 − 同场景 CARLA 原视频）", "",
-              "丢失帧 = 原视频检出、生成后丢失；多出幻觉帧 = 生成视频的幻觉比原视频多；"
-              "恢复帧 = 原视频漏检、生成后检出（反方向）。完整帧号见 paired.csv。", ""]
+              "丢失帧 = 原视频检出、生成后丢失；恢复帧 = 原视频漏检、生成后检出（反方向）；"
+              "新增 / 原有 / 消失 = 每帧新增幻觉、原视频就有的误报、原视频误报消失的个数（定义见上一节）；"
+              "新增框高 = 新增幻觉框高的中位数（像素）。完整帧号见 paired.csv。", ""]
     shown_pairs = [p for p in pairs
                    if p.num_gt > 0 or (p.halluc_pf_gen or 0) > 0 or (p.has_reference and p.halluc_pf_ref > 0)]
     lines += _table(
-        ["生成视频", "类别", "真值", "存活率 carla → 生成", "Δ存活率", "Δ每帧幻觉", "ΔAP50",
-         "丢失帧", "多出幻觉帧", "恢复帧"],
+        ["生成视频", "类别", "真值", "存活率 carla → 生成", "Δ存活率", "ΔAP50",
+         "新增 / 原有 / 消失（每帧）", "新增框高 px", "丢失帧", "新增幻觉帧", "恢复帧"],
         ([p.video, p.eval_class, str(p.num_gt)] + (
-            [f"{_md(p.survival_ref)} → {_md(p.survival_gen)}", _signed(p.d_survival), _signed(p.d_halluc_pf),
-             _signed(p.d_ap50), _frames_str(p.lost_frames, 12) or "无",
-             _frames_str(p.extra_halluc_frames, 12) or "无", _frames_str(p.recovered_frames, 12) or "无"]
+            [f"{_md(p.survival_ref)} → {_md(p.survival_gen)}", _signed(p.d_survival), _signed(p.d_ap50),
+             f"{_md(p.split.new_per_frame)} / {_md(p.split.persistent_per_frame)} / "
+             f"{_md(p.split.removed_per_frame)}",
+             _md(p.split.new_box_h_median_px, 0),
+             _frames_str(p.lost_frames, 12) or "无",
+             _frames_str(p.split.new_frames, 12) or "无", _frames_str(p.recovered_frames, 12) or "无"]
             if p.has_reference else
-            [f"无对照 → {_md(p.survival_gen)}", "无对照", "无对照", "无对照", "—", "—", "—"])
+            [f"无对照 → {_md(p.survival_gen)}", "无对照", "无对照", "无对照", "无对照", "—", "无对照", "—"])
          for p in shown_pairs))
 
     lines += ["", "## 每段视频", "",
@@ -524,11 +573,14 @@ def _text(img: np.ndarray, text: str, org: Tuple[int, int], color, scale: float 
 
 
 def draw_panel(frame_bgr: Optional[np.ndarray], gts: Sequence[GtBox], dets: Sequence[OpDet],
-               width: int, height: int, label: str, tile_w: int = TILE_W) -> np.ndarray:
+               width: int, height: int, label: str, tile_w: int = TILE_W,
+               fp_origins: Optional[Dict[OpDet, str]] = None) -> np.ndarray:
     """一个画面：缩放到 tile_w 宽，画真值框和工作点上的检测框。frame_bgr 为 None 时画灰底（视频缺失）。
 
     真值框粗（4 像素）、检测框细（2 像素）且后画：两者完全重合时（oracle），细的检测框压在粗的真值框中间，
     两种颜色都还能看见。真值标签写在框的左上方外侧，检测分数写在框的左下方外侧，互不遮挡。
+    fp_origins：误报 → 来源（evaluate.split_hallucinations 的结果）。给了就在分数后面标 NEW / old / gone，
+    并把"原视频就有"的误报画成橙色——图上的红框只剩值得看的那些（新增幻觉、生成后消失的原视频误报）。
     """
     scale = tile_w / float(width)
     tile_h = int(round(height * scale))
@@ -545,10 +597,14 @@ def draw_panel(frame_bgr: Optional[np.ndarray], gts: Sequence[GtBox], dets: Sequ
         cv2.rectangle(tile, p1, p2, color, 4)
         _text(tile, f"t{g.track_id} {g.distance_m:.1f}m" + (" ign" if g.ignore else ""), (p1[0], p1[1] - 6), color)
     for d in dets:
+        origin = (fp_origins or {}).get(d)
         color = {"TP": COLOR_TP, "FP": COLOR_FP}.get(d.status, COLOR_DET_IGNORED)
+        if origin in (ORIGIN_PERSISTENT, ORIGIN_KEPT):
+            color = COLOR_FP_PERSISTENT
+        tag = ORIGIN_TAGS.get(origin, "")
         p1, p2 = scaled_rect(d.box, scale)
         cv2.rectangle(tile, p1, p2, color, 2)
-        _text(tile, f"{d.eval_class[0]} {d.score:.2f}", (p1[0], p2[1] + 16), color)
+        _text(tile, f"{d.eval_class[0]} {d.score:.2f}" + (f" {tag}" if tag else ""), (p1[0], p2[1] + 16), color)
     _text(tile, label, (8, 20), (255, 255, 255), 0.55)
     return tile
 
@@ -613,15 +669,24 @@ def failure_mosaic_generated(gen: VideoResult, ref: Optional[VideoResult], failu
     """生成视频的失败拼图：每个失败帧一行，左 CARLA 原视频、右生成视频，同一帧号 k，上面一条标题。
 
     左边的检测来自原视频自己的检测结果（ref），真值两边相同；ref 为 None（没有原视频的检测文件）时
-    左边只画真值。读不到的帧画灰底。
+    左边只画真值。读不到的帧画灰底。有 ref 时误报按来源上色：右边新增幻觉红色标 NEW、原视频就有的橙色标 old；
+    左边生成后消失的误报红色标 gone、仍在的橙色。
     """
+    gen_origins: Dict[OpDet, str] = {}
+    ref_origins: Dict[OpDet, str] = {}
+    if ref is not None:
+        for cls in EVAL_CLASSES:
+            _, gen_fps, ref_fps = split_hallucinations(gen, ref, cls)
+            gen_origins.update({f.det: f.origin for f in gen_fps})
+            ref_origins.update({f.det: f.origin for f in ref_fps})
     rows = []
     for f in failures:
         k = f.video_frame
         left = draw_panel(ref_frames.get(k), gen.gt_frames[k], _frame_dets(ref, k), width, height,
-                          "CARLA original" + ("" if ref is not None else " (no detections)"))
+                          "CARLA original" + ("" if ref is not None else " (no detections)"),
+                          fp_origins=ref_origins)
         right = draw_panel(gen_frames.get(k), gen.gt_frames[k], _frame_dets(gen, k), width, height,
-                           f"generated {gen.info.variant}/{gen.info.combo}")
+                           f"generated {gen.info.variant}/{gen.info.combo}", fp_origins=gen_origins)
         pair = np.hstack([left, right])
         rows.append(np.vstack([_title_bar(pair.shape[1], _title(gen, f)), pair]))
     return _stack_rows(rows)

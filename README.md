@@ -122,6 +122,21 @@ The loss comes from chroma subsampling, not from the quality setting: with `yuv4
 
 Templates for Cosmos Transfer2.5 (JSON) and Transfer1 (TOML) are written next to the videos. They have not been run against a model yet.
 
+### Label consistency after generation (first readout)
+
+Cosmos-Transfer2.5-2B, zero-shot on a Colab A100 80 GB, turned one 93-frame cut-in window into three clips that differ only in the controls: the masked edges exported here (`edge`), edges that Cosmos computes from the RGB itself (`edge_auto`), and edges, depth and segmentation together (`edge_depth_seg`). A COCO-trained Faster R-CNN that has never seen CARLA then acts as the observer. An object that it finds in the CARLA video but not at the same place in the generated one has lost its label; a detection without ground truth is a hallucination. `scripts/07_eval_labels.py` reports this per video and per group, always against the CARLA videos of the same scenes, with side-by-side failure mosaics.
+
+| | Cutting car found (score ≥ 0.5, IoU ≥ 0.5) | ... within 10 m | AP50 | AP | New vehicle detections per frame |
+|---|---|---|---|---|---|
+| CARLA video (reference) | 93 / 93 | 33 / 33 | 1.000 | 0.905 | – |
+| `edge_auto` | 93 / 93 | 33 / 33 | 1.000 | 0.871 | 0.35 |
+| `edge` | 87 / 93 | 28 / 33 | 0.969 | 0.857 | 0 |
+| `edge_depth_seg` | 48 / 93 | 4 / 33 | 0.650 | 0.560 | 0.18 |
+
+`edge_auto` keeps the scene: buildings, sculpture and road survive, and the blue car becomes a grey one. Its new vehicle detections are about 20 px tall, on planters that came out as dark blobs. `edge` keeps the road and the car but replaces the masked-out buildings with a glass façade, and loses the car in the first five frames, where the image border cuts it. `edge_depth_seg` renders the car as a featureless black silhouette: the detector misses it in 45 frames, 27 of them in a row. More controls made the labels worse here, not better.
+
+This is one clip, one prompt and one seed, so these are observations, not estimates; the confidence intervals that the tool computes by resampling videos collapse to points. AP agrees bit for bit with pycocotools and differs from the original `eval_2d.py` by at most 0.009, all of it from interpolation (all-point versus COCO's 101 points; `scripts/07_legacy_crosscheck.py`).
+
 ### Findings about CARLA 0.9.16
 
 Each of these was established by experiment, and each one affects label quality:
@@ -161,6 +176,11 @@ Established by experiment, except where marked as read from the code. Each one s
 - **CARLA's example class filter does not do what its comment says.** The colour listed for vehicles in `filter_semantic_classes.yaml` matches no class, so vehicles are not in the edge mask; the official example video confirms it. The default here reproduces the effective behaviour.
 - **Two CARLA sources disagree on the Terrain colour.** `open3d_lidar.py` has (145, 170, 100), the library has (152, 251, 152). The palette here is the 29 colours found byte for byte in the 0.9.16 client library.
 
+### Findings about detection on CARLA renders
+
+- **Every scripted target is found.** On the three CARLA videos that went into Cosmos, the COCO Faster R-CNN finds the cutting car, the leading car and the pedestrian in all 279 frames at score ≥ 0.5 and IoU ≥ 0.5, including the first frames, where the image border cuts the cutting car. Cars that show only a corner at about 4 m occur in other cut-in scenes and have not been through the detector yet.
+- **It takes Town10HD sidewalk props for people.** It reports 1.4–3.9 person detections per frame on those videos, with scores up to 0.96, on thin upright props that the semantic image tags as static. None is a pedestrian. Most of them disappear in the generated clips because the props are redrawn, so a plain count of extra detections would credit the generator. Hallucinations are therefore split by location: new (nothing of that class at that place in the CARLA frame), persistent, and removed. Varying the two thresholds of that split (reference score 0.1–0.5, IoU 0.1–0.5) moves the new vehicle count by at most two; the new person count on `edge_auto` ranges from 59 to 152.
+
 ### Known limitations
 
 - Visibility is a pixel count, not an occlusion ratio. A true ratio needs the unoccluded silhouette of each object.
@@ -170,7 +190,8 @@ Established by experiment, except where marked as read from the code. Each one s
 - Scripted scenarios exist only for Town10HD_Opt, whose longest road is 120 m, so every scenario runs through a curve.
 - Scripted vehicles are moved by setting their velocity, not by tyre physics. This makes decelerations controllable and is not a vehicle-dynamics simulation. Lane changes show it most: when ScenarioRunner switches to the waypoint in the target lane, `simple_vehicle_control` turns the velocity towards it within one frame, while the heading follows over one to two seconds, so the car slides sideways. Over the seven cut-in scenes the angle between velocity and heading peaked at 7–26° (above 15° in six), and the one-frame jump in sideways velocity implies 25–89 m/s² of lateral acceleration. A real car stays below about 10 m/s² (tyre grip on dry asphalt) and a few degrees of sideslip, and its heading turns before it moves sideways, not after.
 - The image-corruption check recognises one failure pattern only.
-- Control videos have not been run through a generative model yet. Whether the segmentation control should be the semantic or the instance video is not stated in the Cosmos documentation and is open.
+- Only three generated clips exist so far, all of one scene with one prompt and one seed. Whether the segmentation control should be the semantic or the instance video is not stated in the Cosmos documentation and is open.
+- The label-consistency observer is a single detector. A second detector would show which conclusions depend on it.
 
 ---
 
@@ -193,6 +214,17 @@ conditioning/ controls.py    depth, segmentation, instance and edge control imag
               video.py       H.264 writer and reader
               export.py      sequence -> control videos, manifest, model input templates
               check.py       compression loss and frame alignment
+              jobs.py        Cosmos job packages: window choice, prompts, control combinations
+evaluation/   metrics.py     IoU, COCO matching and AP, survival, bootstrap over videos (pure NumPy)
+              gt.py          labels of the frames behind a job -> evaluation boxes
+              detections.py  detection file format
+              inputs.py      which job a detection file belongs to
+              evaluate.py    per-video, per-group and paired results, hallucination split
+              report.py      tables, survival plot, failure mosaics
+cloud/        setup_autodl.sh  install Cosmos Transfer2.5 on a rented GPU (AutoDL or Colab)
+              run_jobs.py      run a job package, record time and VRAM
+              detect_videos.py COCO detector over generated and CARLA videos (Colab)
+notebooks/    06a_diffusion_controlnet.ipynb  diffusion and ControlNet basics on one CARLA frame (Colab)
 scenarios/    opendrive.py   OpenDRIVE reader: reference line, lanes, s/t -> world
               logical.py     logical scenarios -> OpenSCENARIO 1.0, kinematic prediction
               sampling.py    grid and Latin hypercube sampling, coverage
@@ -210,7 +242,11 @@ scripts/      00_hello_carla.py        connection smoke test
               04_export_opendrive.py   export the map and validate the reader against CARLA
               04_generate_scenarios.py sample concrete scenarios
               04_run_scenarios.py      capture a directory of scenarios and check conformance
-tests/        149 unit tests, no simulator required
+              06_make_cosmos_jobs.py   job packages for Cosmos Transfer2.5
+              06a_export_frame.py      one frame and its control maps for the notebook
+              07_eval_labels.py        label consistency of generated videos
+              07_legacy_crosscheck.py  AP against pycocotools and the original eval_2d.py
+tests/        unit tests, no simulator, GPU or torch required
 docs/         DATA_FORMAT.md
 legacy/       the original real-time pipeline (ROS 2, RTSP, YOLO, OpenPCDet), kept for reference
 ```
@@ -276,6 +312,15 @@ python scripts/05_export_controls.py data/scn/demo/pedestrian_crossing_0000
 python scripts/05_inspect_controls.py data/controls/pedestrian_crossing_0000
 ```
 
+```bash
+# Cosmos job packages; generation and detection run in the cloud (cloud/README.md)
+python scripts/06_make_cosmos_jobs.py --name smoke --pack
+# label consistency from the detection files that come back
+python scripts/07_eval_labels.py --jobs data/cosmos_jobs/smoke --dets data/step7/detections \
+    --videos data/step7/videos --out data/step7/eval
+python scripts/07_legacy_crosscheck.py
+```
+
 Each capture reloads the map and must run as its own process. A 200-frame sequence at 1280×720 takes about 70 s and 480 MB.
 
 ---
@@ -288,8 +333,8 @@ Each capture reloads the map and must run as its own process. A 200-frame sequen
 - [x] Reproducible multi-modal capture: strict sensor synchronisation, depth and segmentation output, poses, calibration, weather, seeds
 - [x] Programmatic OpenSCENARIO generation with parameter sweeps, executed in CARLA, with conformance checks
 - [x] Control videos (depth, segmentation, edges) for conditional video generation, with compression-loss and alignment checks
-- [ ] Zero-shot generation with a world foundation model
-- [ ] Label-consistency evaluation: detection AP against simulator labels, object survival by distance, hallucination rate
+- [ ] Zero-shot generation with a world foundation model (pipeline runs; three clips so far)
+- [x] Label-consistency evaluation: detection AP against simulator labels, object survival by distance, hallucination rate (first readout on three clips)
 
 ---
 

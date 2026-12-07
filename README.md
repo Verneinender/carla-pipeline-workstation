@@ -338,10 +338,9 @@ Each capture reloads the map and must run as its own process. A 200-frame sequen
 
 ---
 
-## Authors
+## Author
 
-- **Yifan Wang** — maintainer; `capture/`, tests, scripts and the ongoing rework
-- **Yue Chen** — original perception pipeline (`legacy/client/`, `legacy/2d/`, `legacy/3d/`)
+- **Yifan Wang** 
 
 TU Braunschweig, Institute of Automotive Engineering (IfF).
 
